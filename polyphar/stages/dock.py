@@ -98,9 +98,15 @@ The raw per-replicate records (<label>/replicates/r<i>.sdf) are kept: they cost 
 they let any other summary be recomputed without re-docking, and they are the only way to
 revisit the jitter question later.
 
-A target with a replicate not done, or with any ligand ID missing from ANY replicate, is
-incomplete: failed.tsv says why and no df_results/poses file is written for it -- a
-replicate that fails validation can never enter the summary.
+A target with a replicate not done, or with a ligand ID missing from ANY replicate and
+unaccounted for, is incomplete: failed.tsv says why and no df_results/poses file is
+written for it -- a replicate that fails validation can never enter the summary. A ligand
+the ENGINE dropped is accounted for (<unit>.filtered.tsv, or the wrapper's drop lines in
+the unit log): the target is summarised without that ligand in every replicate, the
+exclusion is written to <label>/excluded_ligands.tsv and counted in
+counts["excluded_ligands"]. Holding the target instead would be permanent -- a recorded
+draw is never re-drawn. Past MAX_EXCLUDED_FRACTION of the library in one draw it is not a
+dropped ligand but a broken record, and the target stays incomplete.
 Outputs of labels no longer in final_targets.csv (df_results_<label>.csv, the retired
 df_results_<label>_fixed.csv under any label, <label>/)
 are moved, never deleted, to 07_docking/obsolete/<timestamp>/ and listed in the manifest
@@ -1146,6 +1152,7 @@ def _dock_unit(job: dict) -> int:
 # result SDF edited to different scores but still `$$$$`-terminated was copied in unchecked.
 
 PROV_SUFFIX = ".prov.json"
+FILTERED_SUFFIX = ".filtered.tsv"
 
 
 def prov_path(layout, u: Unit) -> Path:
@@ -1296,6 +1303,77 @@ def _unit_job(u: Unit, args, engine: str, receptor, engine_input, center, size, 
 
 # --- merge -----------------------------------------------------------------------------
 
+EXCLUSIONS_FILE = "excluded_ligands.tsv"
+# The share of the library a single draw may lose to engine drops and still count. Beyond
+# it the draw is not "a ligand dropped", it is a broken record, and the target stays
+# incomplete -- the protection the coverage check was written for.
+MAX_EXCLUDED_FRACTION = 0.01
+_DROP_LINE = re.compile(r"\s*dropped (\S+?): (.*)$")
+
+
+def filtered_path(layout, u: Unit) -> Path:
+    """<label>/replicates/<unit>.filtered.tsv: the ligands the engine wrapper dropped from
+    this draw, written beside the record they are missing from."""
+    return unit_paths(layout, u)[0].with_name(u.name + FILTERED_SUFFIX)
+
+
+def dropped_ligands(layout, u: Unit) -> dict[str, str]:
+    """{ligand ID: why} for the ligands the engine wrapper dropped from this draw.
+
+    Uni-Dock 1.2.0 returns a non-physical score for a ligand now and then (upstream issue
+    #205); `dock_unidock.collect` drops that ligand rather than record a score that is not
+    one, writes it to <unit>.filtered.tsv and names it in the unit log.
+
+    The log is read when the tsv is absent, and that is not a nicety: draws merged before
+    the tsv was carried home out of the bundle have their drops only there, and a recorded
+    draw is never re-drawn, so the alternative is work that cannot be redone."""
+    out: dict[str, str] = {}
+    path = filtered_path(layout, u)
+    if path.is_file():
+        for line in _read_text(path).splitlines()[1:]:
+            if "\t" in line:
+                lid, reason = line.split("\t", 1)
+                out[lid.strip()] = reason.strip()
+        return out
+    log = unit_paths(layout, u)[1]
+    if log.is_file():
+        for line in _read_text(log).splitlines():
+            m = _DROP_LINE.match(line)
+            if m:
+                out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def _count_exclusions(layout, plan) -> int:
+    """(target, ligand) pairs the merge summarised WITHOUT. A loss of screen coverage,
+    small but real, so the run reports it rather than leaving it in per-target files."""
+    n = 0
+    for t in plan.usable:
+        path = _target_dir(layout, t) / EXCLUSIONS_FILE
+        if path.is_file():
+            n += max(0, len(_read_text(path).splitlines()) - 1)
+    return n
+
+
+def _write_exclusions(layout, t: Target, excluded: dict, library) -> None:
+    """Record which ligands this target was summarised WITHOUT, and why.
+
+    An excluded ligand is a drug this screen has no usable score for at this target, not a
+    drug that scored badly: the difference has to survive into the analysis, so it is
+    written where the results are rather than left in an engine log."""
+    path = _target_dir(layout, t) / EXCLUSIONS_FILE
+    if not excluded:
+        path.unlink(missing_ok=True)
+        return
+    names = dict(zip(library["ID"].astype(str), library["name"]))
+    rows = ["ligand_id\tligand\treplicates\treason"]
+    for lid in sorted(excluded, key=lambda i: (len(i), i)):
+        reps, reason = excluded[lid]
+        rows.append(f"{lid}\t{names.get(lid, '')}\t"
+                    f"{','.join('r%d' % r for r in sorted(reps))}\t{reason}")
+    _atomic_text(path, "\n".join(rows) + "\n")
+
+
 def _check_replicate(layout, t: Target, u: Unit, library):
     """(DataFrame, reason). Parse one replicate's record and check that EVERY library
     ligand has poses in it.
@@ -1304,6 +1382,8 @@ def _check_replicate(layout, t: Target, u: Unit, library):
     boundary passes it: 6 of 2,083 ligands with a final `$$$$` is "intact" and, before
     this check existed, entered the mean over replicates as a complete draw. Completeness
     is per replicate, not a property of r0."""
+    import math
+
     sdf, log = unit_paths(layout, u)[:2]
     # The unit's provenance records which engine drew it, so the score field is chosen by
     # the engine rather than by which field happens to appear first in the record.
@@ -1312,12 +1392,23 @@ def _check_replicate(layout, t: Target, u: Unit, library):
         df = parse_poses(sdf, library, t.label, score_field=score_field)
     except ValueError as exc:
         return None, (f"{u.name}: unusable result: {exc}; "
-                      f"log: {_rel(log, layout.run_dir)}")
+                      f"log: {_rel(log, layout.run_dir)}"), {}
     missing = [i for i in library["ID"] if i not in set(df["ID"])]
     if missing:
-        return None, (f"incomplete: {len(missing)} ligand ID(s) without poses in {u.name}: "
-                      f"{','.join(missing)}; log: {_rel(log, layout.run_dir)}")
-    return df, None
+        dropped = dropped_ligands(layout, u)
+        unexplained = [i for i in missing if str(i) not in dropped]
+        if unexplained:
+            return None, (f"incomplete: {len(unexplained)} ligand ID(s) without poses in "
+                          f"{u.name}: {','.join(unexplained)}; "
+                          f"log: {_rel(log, layout.run_dir)}"), {}
+        cap = max(1, math.ceil(len(library) * MAX_EXCLUDED_FRACTION))
+        if len(missing) > cap:
+            return None, (f"incomplete: the engine dropped {len(missing)} ligand ID(s) from "
+                          f"{u.name}, more than the {cap} a draw may lose "
+                          f"({MAX_EXCLUDED_FRACTION:.0%} of the library); "
+                          f"log: {_rel(log, layout.run_dir)}"), {}
+        return df, None, {str(i): dropped[str(i)] for i in missing}
+    return df, None, {}
 
 
 def _pose_files(layout, t) -> list[Path]:
@@ -1328,7 +1419,8 @@ def _pose_files(layout, t) -> list[Path]:
 
 
 def _clear_outputs(layout, t) -> None:
-    for p in [*_pose_files(layout, t), _df_path(layout, t)]:
+    for p in [*_pose_files(layout, t), _df_path(layout, t),
+              _target_dir(layout, t) / EXCLUSIONS_FILE]:
         p.unlink(missing_ok=True)
 
 
@@ -1372,16 +1464,26 @@ def _merge(layout, t: Target, units: list[Unit], library, policy: str = DEFAULT_
     if not any(u.replicate == 0 for u in units):
         _clear_outputs(layout, t)
         return ["replicate r0 has no usable result"]
-    reasons, frames = [], {}
+    reasons, frames, excluded = [], {}, {}
     for u in ordered:
-        frame, why = _check_replicate(layout, t, u, library)
+        frame, why, dropped = _check_replicate(layout, t, u, library)
         if why:
             reasons.append(why)
         else:
             frames[u.replicate] = frame
+            for lid, reason in dropped.items():
+                excluded.setdefault(lid, (set(), reason))[0].add(u.replicate)
     if reasons or 0 not in frames:
         _clear_outputs(layout, t)
         return reasons or ["replicate r0 has no usable result"]
+    if excluded:
+        # Excluded in ONE replicate, excluded from the target: the summary is a mean over
+        # replicates, and a ligand averaged over the two draws that kept it, beside
+        # ligands averaged over three, is a different estimator reported in the same
+        # column. The poses files are left as drawn -- they are the record of the draw.
+        frames = {i: f[~f["ID"].astype(str).isin(set(excluded))]
+                  for i, f in frames.items()}
+    _write_exclusions(layout, t, excluded, library)
     _write_poses(layout, t, ordered, policy)
     df_path = _df_path(layout, t)
     fd, tmpc = tempfile.mkstemp(dir=layout.docking, prefix=f".{df_path.name}.", suffix=".tmp")
@@ -1753,7 +1855,10 @@ def run(layout, args, progress, execute: bool = True, discard_baseline: int | No
               # records of replicate indices this run does not plan (e.g. after lowering
               # --replicates): they are KEPT, never swept, and this is where that shows.
               "units_present_outside_plan": _records_outside_plan(layout, plan),
-              "obsoleted": len(obsoleted), "failed": len(failed_units)}
+              "obsoleted": len(obsoleted), "failed": len(failed_units),
+              # ligands the engine dropped (Uni-Dock issue #205) and the merge therefore
+              # left out of a target's summary; excluded_ligands.tsv beside it says which.
+              "excluded_ligands": _count_exclusions(layout, plan)}
     counts.update(extra_counts or {})
     receptors = {t.label: {"receptor": t.receptor_rel, "pocket": t.pocket_rel,
                            "preparation": t.prep,
@@ -2255,6 +2360,11 @@ def import_bundle(layout, plan: _Plan, bundle):
         src_prov = prov_path(bl, u)
         if src_prov.is_file():   # the provenance of the draw travels with the draw
             _copy_atomic(src_prov, prov_path(layout, mine))
+        src_filtered = filtered_path(bl, u)
+        if src_filtered.is_file():
+            # So does the record of what the engine dropped from it: the bundle is working
+            # space, and that file is the evidence for every ligand the merge then excludes.
+            _copy_atomic(src_filtered, filtered_path(layout, mine))
         _atomic_text(dst_done, mine.key + "\n")   # written last: the record is in place
         taken.append(mine)
     _carry_discards(bundle, layout)

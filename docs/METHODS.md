@@ -133,6 +133,19 @@ prepared library and records `library_prepared` in its manifest, so re-preparing
   bought. `detail` (exhaustiveness 512) over `balance` buys 0.008 kcal/mol and was not
   taken either.
 
+- **A drug the engine could not score at a target is excluded there, and said so.**
+  Uni-Dock 1.2.0 returns a non-physical score for a ligand now and then (|score| > 100
+  kcal/mol, upstream issue #205; a Vina-family score for a drug-like ligand in a real
+  pocket lies between about -15 and +10, and the engine reports minimised poses). Such a
+  ligand is dropped from that draw rather than recorded as a score, and is then left out
+  of that target's summary in EVERY replicate: averaged over the draws that kept it, it
+  would be a different estimator reported in the same column as its neighbours. Each
+  exclusion is listed with its reason in `07_docking/<label>/excluded_ligands.tsv` and
+  counted in the stage manifest, so an excluded drug stays distinguishable from one that
+  scored badly. Observed in the v2 screen (2026-11-22): one or two ligands of 1,954 in an
+  affected draw. A draw that loses more than 1 % of the library is treated as a broken
+  record instead, and its target stays incomplete.
+
 - **The best draw, not their mean.**
   Vina-family docking is a stochastic search over a *deterministic* scoring function: given
   a pose the score is fixed, and what varies between replicates is whether the search found

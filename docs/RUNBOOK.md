@@ -71,6 +71,13 @@ Any stage dir written by a module that changed is silently kept and is wrong:
     mkdir -p superseded_$(date +%Y%m%dT%H%M%S)
     mv 05_similarity 06_targets superseded_*/
 
+A change to the **merge** rather than to what a draw is needs no re-docking and nothing
+moved aside: drop the stage manifest and merge the newest bundle again, which re-reads
+every recorded draw.
+
+    rm 07_docking/manifest.json
+    POLYPHAR_VERSION=<new> $POLYPHAR dock-merge --bundle 07_docking/export/$(ls -t 07_docking/export | head -1)
+
 ## 1. The run folders
 
 Inputs are in place (workbook + ligand library per folder) and all seven have `00_ids/`.
@@ -328,7 +335,7 @@ are also printed and pushed to Pushover.
 | `select` | `06_targets/` | the target table; which protein(s) became the hub, and whether the top degree was tied |
 | `similarity` | `05_similarity/` | `Pocketsim.csv` pair count; `PocketMatch_score.txt` |
 | `ligands` | `07_docking/library/` | `counts.kept` / `excluded`; `stereo_inversions` and `implausible_formal_charge` must be explainable; `ligands.csv` |
-| `dock` | `07_docking/` | per-target results; `incomplete_targets` must be 0; `library_prepared` must be `true` |
+| `dock` | `07_docking/` | per-target results; `incomplete_targets` must be 0; `excluded_ligands` is the screen coverage lost to engine drops (`<label>/excluded_ligands.tsv`); `library_prepared` must be `true` |
 | `control` | `08_control/` | `positive_control.json` — `redock_rmsd_success_fraction`, `library_top_decile_fraction`, `median_self_rank_percentile`, and `panel_scored_fraction` (>= 0.98). `n_redocked` is expected in the **tens**, not 687: only panel targets are labelled, ~13.5% of them carry a qualifying ligand. `summary.md` carries the caveat — read it before quoting any number |
 | `stats` | `08_stats/` | `summary.md` first. `counts.positive_control` must be `yes` or the result is UNINTERPRETABLE; `counts.strata_edges_preregistered` must be `true`; `counts.positives_unresolved` and `positives_below_coverage` name every guideline drug dropped (in `failed.tsv`); `counts.balance_flagged` must be 0, or read the within-stratum size balance in `balance.csv`; `counts.contrast_tests` must be 1 or the pre-registered prediction was not tested |
 

@@ -1165,10 +1165,12 @@ def test_absurd_scores_are_filtered_and_logged(gpu_run_folder, monkeypatch):
     assert sorted(filtered.id) == ["4", "9"]
     assert all("issue #205" in r for r in filtered.reason)
     assert "2 ligand(s) filtered" in (d / "r0.log").read_text()
-    # and the ligands are then simply absent, which makes the replicate incomplete
+    # and the ligands are then simply absent from the record. Two of 20 ligands is past
+    # the share of a library one draw may lose, so this target stays incomplete; a drop
+    # within that share is an exclusion instead (the tests at the end of this file).
     assert "4" not in dock._records((d / "r0.sdf").read_text())[0].fields.get("ID", "")
     failed = pd.read_csv(layout.docking / "failed.tsv", sep="\t", dtype=str)
-    assert any("without poses in r0: 4,9" in r for r in failed.reason)
+    assert any("the engine dropped 2 ligand ID(s) from r0" in r for r in failed.reason)
     assert dock_unidock_threshold() == 100.0
 
 
@@ -1663,3 +1665,143 @@ def test_a_target_whose_box_misses_its_receptor_is_refused_before_docking(run_fo
     assert "2mjw_A_P_1" not in {t.label for t in plan.usable if t.label in prepared}
     assert any("docking box holds" in reason for _label, reason in rows)
     assert any("not the same structure" in reason for _label, reason in rows)
+
+
+# --- ligands the engine itself dropped (Uni-Dock issue #205) ----------------------------
+
+FILTER_REASON = ("score '255.339' is outside +-100 kcal/mol (upstream issue #205); "
+                 "the whole ligand is dropped")
+
+
+def _write_filtered(layout, label, replicate, ids, reason=FILTER_REASON):
+    """The record the engine wrapper writes beside a draw for every ligand it dropped."""
+    path = layout.docking / label / "replicates" / f"r{replicate}.filtered.tsv"
+    path.write_text("id\treason\n" + "".join(f"{i}\t{reason}\n" for i in ids))
+    return path
+
+
+def test_a_draw_missing_only_ligands_the_engine_dropped_is_complete(run_folder, monkeypatch):
+    """Uni-Dock returns a non-physical score for a ligand (issue #205) and the wrapper drops
+    it, so the draw is whole except for that ligand. Holding the target incomplete for it
+    is permanent: a recorded draw is never re-run, so no later pass can fill the hole --
+    87 targets of the v2 study sat in that state. The ligand is excluded instead."""
+    layout, _ = run_folder
+    monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3")
+    assert dock.run(layout, _args(), Prog())["incomplete_targets"] == 2
+    for label in LABELS:
+        for r in range(3):
+            _write_filtered(layout, label, r, ["3"])
+    (layout.docking / "manifest.json").unlink()
+    counts = dock.run(layout, _args(), Prog())
+    assert counts["complete"] == 2 and counts["incomplete_targets"] == 0
+    df = pd.read_csv(layout.docking / f"df_results_{LABELS[0]}.csv", dtype={"ID": str})
+    assert "3" not in set(df["ID"])          # the dropped ligand is not summarised
+    assert set(df["n"]) == {3}               # and every ligand kept has all three draws
+
+
+def test_the_exclusion_is_recorded_beside_the_results(run_folder, monkeypatch):
+    """A drug with no usable score at a target is not a drug that scored badly, so which
+    ones were left out -- and why -- has to be readable where the results are, not only in
+    an engine log inside a bundle."""
+    layout, _ = run_folder
+    monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3")
+    dock.run(layout, _args(), Prog())
+    for label in LABELS:
+        for r in range(3):
+            _write_filtered(layout, label, r, ["3"])
+    (layout.docking / "manifest.json").unlink()
+    dock.run(layout, _args(), Prog())
+    rows = pd.read_csv(layout.docking / LABELS[0] / dock.EXCLUSIONS_FILE, sep="\t",
+                       dtype=str)
+    assert list(rows.ligand_id) == ["3"]
+    assert list(rows.replicates) == ["r0,r1,r2"]
+    assert "issue #205" in rows.reason[0]
+
+
+def test_a_target_that_stops_being_complete_drops_its_exclusions_file(run_folder,
+                                                                     monkeypatch):
+    """The file says what THIS summary excluded; left behind beside no summary it would
+    describe results that are not there."""
+    layout, _ = run_folder
+    monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3")
+    dock.run(layout, _args(), Prog())
+    for label in LABELS:
+        for r in range(3):
+            _write_filtered(layout, label, r, ["3"])
+    (layout.docking / "manifest.json").unlink()
+    dock.run(layout, _args(), Prog())
+    path = layout.docking / LABELS[0] / dock.EXCLUSIONS_FILE
+    assert path.is_file()
+    for r in range(3):   # the drop record goes: the hole is now unexplained
+        (layout.docking / LABELS[0] / "replicates" / f"r{r}.filtered.tsv").unlink()
+    (layout.docking / "manifest.json").unlink()
+    counts = dock.run(layout, _args(), Prog())
+    assert counts["incomplete_targets"] == 1
+    assert not path.exists()
+
+
+def test_drops_recorded_only_in_the_unit_log_are_honoured(run_folder, monkeypatch):
+    """Draws merged before the filtered.tsv was carried home out of the bundle have the
+    wrapper's drop lines in their log and nowhere else. A recorded draw is never re-drawn,
+    so reading the log is the difference between recovering those targets and losing them."""
+    layout, _ = run_folder
+    monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3")
+    dock.run(layout, _args(), Prog())
+    for label in LABELS:
+        for r in range(3):
+            log = layout.docking / label / "replicates" / f"r{r}.log"
+            log.write_text(log.read_text() + "\n--- polyphar: 1 ligand(s) filtered ---\n"
+                           "  dropped 3: " + FILTER_REASON + "\n")
+    (layout.docking / "manifest.json").unlink()
+    counts = dock.run(layout, _args(), Prog())
+    assert counts["complete"] == 2
+    rows = pd.read_csv(layout.docking / LABELS[0] / dock.EXCLUSIONS_FILE, sep="\t",
+                       dtype=str)
+    assert list(rows.ligand_id) == ["3"]
+
+
+def test_a_draw_that_lost_more_than_the_cap_is_still_incomplete(run_folder, monkeypatch):
+    """Past a point a draw is not "a ligand dropped" but a broken record, and the coverage
+    check has to keep catching that one."""
+    layout, _ = run_folder
+    monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3,5,7")   # 3 of 20 = 15 %, cap is 1 %
+    dock.run(layout, _args(), Prog())
+    for label in LABELS:
+        for r in range(3):
+            _write_filtered(layout, label, r, ["3", "5", "7"])
+    (layout.docking / "manifest.json").unlink()
+    counts = dock.run(layout, _args(), Prog())
+    assert counts["complete"] == 0 and counts["incomplete_targets"] == 2
+    failed = pd.read_csv(layout.docking / "failed.tsv", sep="\t", dtype=str)
+    assert any("more than the 1 a draw may lose" in r for r in failed.reason)
+
+
+def test_the_merge_counts_the_ligands_it_excluded(run_folder, monkeypatch):
+    """Exclusions are a (small) loss of screen coverage; a run that made them says so in
+    its manifest rather than leaving it to be noticed in a per-target file."""
+    layout, _ = run_folder
+    monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3")
+    dock.run(layout, _args(), Prog())
+    for label in LABELS:
+        for r in range(3):
+            _write_filtered(layout, label, r, ["3"])
+    (layout.docking / "manifest.json").unlink()
+    counts = dock.run(layout, _args(), Prog())
+    assert counts["excluded_ligands"] == 2          # one ligand at each of two targets
+
+
+def test_merge_brings_the_engines_drop_record_home_from_the_bundle(run_folder, tmp_path):
+    """The exclusion's evidence must land in the run folder with the draw it belongs to:
+    bundles are working space, and the audit trail cannot live only there."""
+    from polyphar.stages import dock_export, dock_merge, dock_worker
+
+    layout, _ = run_folder
+    bundle = tmp_path / "bundle"
+    args = _bundle_args(str(bundle))
+    dock_export.run(layout, args, Prog())
+    dock_worker.run(layout, args, Prog())
+    bl = dock.BundleLayout(bundle)
+    u = _plan_of(layout, args).units_of(LABELS[0])[0]
+    dock.filtered_path(bl, u).write_text("id\treason\n3\t" + FILTER_REASON + "\n")
+    dock_merge.run(layout, args, Prog())
+    assert dock.filtered_path(layout, u).is_file()

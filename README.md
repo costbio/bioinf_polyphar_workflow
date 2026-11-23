@@ -497,10 +497,13 @@ the export needs.
   - `dock`: `failed` counts failed **units** ((target, replicate) pairs), `discarded` the
     draws thrown away and re-drawn in that run (see `discarded.tsv`).
     `incomplete_targets` counts targets with no
-    results (a replicate not recorded, missing ligands, receptor preparation failure, or a
-    missing receptor). An
+    results (a replicate not recorded, unaccounted-for missing ligands, receptor
+    preparation failure, or a missing receptor). An
     incomplete target gets no `df_results_<label>.csv`, and `failed.tsv` lists its
     missing ligand IDs. Treat `incomplete_targets > 0` as a failure.
+    `excluded_ligands` counts (target, ligand) pairs the merge summarised WITHOUT because
+    the engine dropped that ligand from a draw; it is a small loss of screen coverage, not
+    a failure, and `<label>/excluded_ligands.tsv` says which drugs and why.
 - When `select` drops a target on a rerun, its docking outputs are moved to
   `07_docking/obsolete/<timestamp>/`, not deleted.
 - `df_results_<label>.csv` has `Ligand, ID, Pocket, n, score_mean, score_sd, score_se,
@@ -524,7 +527,12 @@ the export needs.
   `--version` banner to say `Uni-Dock` (a bare `1.2.5` could be AutoDock Vina) and to be a
   released build, not an `-rc`. Scores beyond +-100 kcal/mol are dropped as the known
   upstream failure (issue #205, reported against 1.2.0 itself) and listed in
-  `<label>/replicates/r<i>.filtered.tsv`; 1.2.0 also fixed out-of-bounds poses carrying
+  `<label>/replicates/r<i>.filtered.tsv`. A ligand dropped that way does NOT hold its
+  target incomplete for good (a recorded draw is never re-drawn, so nothing could ever
+  fill the hole): the merge excludes it from that target's summary in every replicate and
+  records it in `<label>/excluded_ligands.tsv`. A draw that loses more than 1 % of the
+  library is a broken record, not a dropped ligand, and its target stays incomplete.
+  1.2.0 also fixed out-of-bounds poses carrying
   `FLT_MAX` affinities, which the same filter catches. A library whose records already
   carry a `<minimizedAffinity>` field is refused before any GPU time: `unidock_tools`
   passes input SD fields through, so that stale score would come back beside the real
