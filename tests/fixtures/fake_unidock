@@ -13,6 +13,13 @@ and needs a CUDA GPU that this machine does not have either).
 Scores come from the ID, as in fake_smina. $FAKE_UNIDOCK_JITTER adds a per-seed shift plus
 per-invocation entropy; $FAKE_UNIDOCK_ABSURD_IDS gives those ligands a +345.6 kcal/mol
 score (the shape of upstream issue #205); $FAKE_UNIDOCK_CALLS logs one line per call.
+
+$FAKE_UNIDOCK_CRASH_IDS is the OTHER half of issue #205, the one observed on the real runs:
+instead of returning a score that can be read and rejected, the tool fails to write that
+ligand's output file at all and its own result collection dies on it, taking the whole
+batch of ~2,000 ligands with it. The message is reproduced verbatim from a net1 bundle's
+failed.tsv. Note the output file is named after the INPUT stem (`<stem>_out.sdf`), which is
+how the offending ligand can be identified at all.
 """
 import os
 import sys
@@ -30,10 +37,23 @@ if os.environ.get("FAKE_UNIDOCK_JITTER"):
     import random
     jitter = int(opt["--seed"]) * 0.001 + random.SystemRandom().random() * 1e-5
 absurd = set(filter(None, os.environ.get("FAKE_UNIDOCK_ABSURD_IDS", "").split(",")))
+crash = set(filter(None, os.environ.get("FAKE_UNIDOCK_CRASH_IDS", "").split(",")))
 savedir = opt["--savedir"]
 os.makedirs(savedir, exist_ok=True)
+index = open(opt["--ligand_index"]).read().split()
+for path in index:
+    stem = os.path.basename(path)[: -len(".sdf")]
+    if stem in crash:
+        sys.stderr.write(
+            "    return self._map_async(func, iterable, mapstar, chunksize).get()\n"
+            "  File \"/ud/lib/python3.14/site-packages/multiprocess/pool.py\", line 774,"
+            " in get\n    raise self._value\n"
+            f"OSError: File error: Invalid input file {savedir}/workdir_qqqqq/"
+            f"docking_results/{stem}_out.sdf\n")
+        sys.exit(1)
+
 n = 0
-for path in open(opt["--ligand_index"]).read().split():
+for path in index:
     text = open(path).read()
     lid = None
     lines = text.splitlines()

@@ -40,7 +40,10 @@ assume, is collected here:
   `<minimizedAffinity>` in the library would come back beside the real `<docking_score>`
   (see `_check_no_stale_score`).
 
-* **Absurd scores are filtered and logged** (see ABSURD_SCORE).
+* **Absurd scores are filtered and logged** (see ABSURD_SCORE), and the same upstream
+  defect's OTHER shape -- the ligand whose output file is never written, which kills the
+  whole batch from inside `unidock_tools` -- costs that one ligand, not the unit (see
+  INVALID_OUT).
 
 The adapter normalises its output into the same single multi-record SDF the rest of the
 stage reads, with each record carrying its input `<ID>` and a `<docking_score>` field, so
@@ -91,6 +94,27 @@ INDEX_NAME = "ligand_index.txt"
 # written to the unit's <unit>.filtered.tsv and named in its log, and the ligand then has no
 # poses -- which makes the replicate incomplete, exactly as a ligand the engine skipped does.
 ABSURD_SCORE = 100.0
+
+# The same defect's other shape, and the one that actually cost this study units. When the
+# score blows up, Uni-Dock sometimes writes no readable output file for that ligand at all;
+# `unidock_tools`' own result collection then raises inside its multiprocess pool and the
+# process exits non-zero, so `collect` below -- which would have dropped the ligand -- never
+# runs, and a whole ~2,000-ligand unit dies for one compound:
+#
+#   OSError: File error: Invalid input file .../docking_results/<stem>_out.sdf
+#
+# The seed is part of the unit key, so re-running the unit re-runs an identical computation
+# and fails identically: in the v2 study 1WRK_A_P_1/r0 failed on ligand 1652 in nine
+# separate sessions, and 33 units across four subtypes could never have completed by retry.
+# The ligand named in the message is therefore dropped and the draw re-run without it --
+# the same answer `collect` gives a non-physical score, reached the only other way the
+# defect presents.
+INVALID_OUT = re.compile(r"Invalid input file\s+(?P<path>\S*?(?P<stem>[^/\s]+)_out\.sdf)")
+# How many ligands one draw may shed this way. Past a handful the run is broken rather than
+# the ligand, and shedding more would "succeed" on a fraction of the screen. Deliberately
+# below dock.MAX_EXCLUDED_FRACTION of this study's library (1 % of 1,954 = 19), so a draw
+# the engine finishes is one the merge can still accept.
+MAX_INVALID_LIGANDS = 5
 
 
 class UniDockError(RuntimeError):
@@ -412,17 +436,23 @@ def _score_of(fields: dict):
         return None
 
 
-def collect(savedir, out_sdf, filtered_tsv) -> tuple[int, list[tuple[str, str]]]:
+def collect(savedir, out_sdf, filtered_tsv,
+            extra_dropped=()) -> tuple[int, list[tuple[str, str]]]:
     """Fold `unidock_tools`'s per-ligand SDFs into one multi-record SDF.
 
     Records are ordered by `<ID>` as they came, poses of one ligand kept contiguous (the
     whole stage's parsing contract), and every record keeps its input SD fields. Returns
     (records written, [(ID, reason) dropped]) and writes the dropped ones to
-    `filtered_tsv`."""
+    `filtered_tsv`.
+
+    `extra_dropped` are ligands the caller already dropped before any record could exist --
+    the ones whose output file killed an earlier attempt (INVALID_OUT). They belong in the
+    same list and the same file: downstream nothing distinguishes why a ligand has no
+    poses, only that the draw says which and why."""
     from polyphar.stages.dock import _atomic_text, _read_text, _records
 
     savedir = Path(savedir)
-    out, dropped = [], []
+    out, dropped = [], list(extra_dropped)
     for path in sorted(savedir.glob("*.sdf"), key=lambda p: p.name):
         recs = _records(_read_text(path))
         if not recs:
@@ -462,15 +492,37 @@ def collect(savedir, out_sdf, filtered_tsv) -> tuple[int, list[tuple[str, str]]]
     return len(out), dropped
 
 
+def _blamed_ligand(text: str, entries: list[str]) -> tuple[str, str] | None:
+    """(index entry, output path) for the ligand whose missing output file killed the run.
+
+    None when the message names no ligand this index holds -- that is a broken run, not a
+    bad compound, and it must stay a failure rather than shed a ligand on a guess.
+
+    The match is deliberately indirect. `unidock_tools` names its output after the input
+    file's stem through `stem.rstrip('_out')`, which takes a character SET rather than a
+    suffix (see MANGLED_BY_RSTRIP), so the name in the error is not always the ligand's ID.
+    Both sides are reduced the same way and an ambiguous result names nothing: dropping the
+    wrong ligand would quietly shrink the screen at this target and say so nowhere."""
+    m = INVALID_OUT.search(text)
+    if not m:
+        return None
+    want = MANGLED_BY_RSTRIP.sub("", m.group("stem"))
+    hits = [e for e in entries if MANGLED_BY_RSTRIP.sub("", Path(e).stem) == want]
+    return (hits[0], m.group("path")) if len(hits) == 1 else None
+
+
 def run_unidock(receptor, index, center, size, out_sdf, log, seed: int,
                 search_mode: str = DEFAULT_SEARCH_MODE,
                 batch_size: int = DEFAULT_BATCH_SIZE,
                 timeout: float | None = None) -> None:
     """Dock the indexed ligands into the box and write ONE multi-record SDF.
 
-    Raises UniDockError on a non-zero exit, on a timeout, or when the run produced no
-    usable record at all. The log holds the tool's output plus a summary of what was
-    filtered."""
+    A ligand whose output file `unidock_tools` could not read is dropped and the draw is
+    re-run without it, up to MAX_INVALID_LIGANDS times; the dropped ligands are reported
+    exactly like the ones `collect` filters. Raises UniDockError on any other non-zero
+    exit, on a timeout, when the crash names no ligand, when it keeps happening, or when
+    the run produced no usable record at all. The log holds every attempt's output plus a
+    summary of what was filtered."""
     import shutil
     import tempfile
 
@@ -485,23 +537,48 @@ def run_unidock(receptor, index, center, size, out_sdf, log, seed: int,
     check_version()
     model = require_gpu()
     work = Path(tempfile.mkdtemp(dir=out_sdf.parent, prefix=f".{out_sdf.name}.unidock."))
-    savedir = work / "poses"
-    savedir.mkdir(parents=True, exist_ok=True)
-    cmd = pipeline_cmd(receptor, index, savedir, center, size, seed, search_mode, batch_size)
-    text = ""
+    # The split library's index is shared by every unit of the run and they execute
+    # concurrently, so a ligand is dropped by writing a SHORTER COPY here. Editing the
+    # shared file would shorten every other target's screen, silently.
+    entries = [ln for ln in Path(index).read_text().split() if ln]
+    attempt_index, text, texts, crashed = Path(index), "", [], []
     try:
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                               timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            text = _as_text(exc.stdout) + _as_text(exc.stderr)
-            raise UniDockError(f"timeout after {timeout:g} s") from None
-        text = (p.stdout or "") + (p.stderr or "")
-        if p.returncode != 0:
-            tail = " | ".join(text.strip().splitlines()[-5:])
-            raise UniDockError(f"unidock_tools exited with {p.returncode}: {tail}")
+        while True:
+            savedir = work / f"poses{len(crashed)}"
+            savedir.mkdir(parents=True, exist_ok=True)
+            cmd = pipeline_cmd(receptor, attempt_index, savedir, center, size, seed,
+                               search_mode, batch_size)
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                                   timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                texts.append(_as_text(exc.stdout) + _as_text(exc.stderr))
+                text = "\n".join(texts)
+                raise UniDockError(f"timeout after {timeout:g} s") from None
+            texts.append((p.stdout or "") + (p.stderr or ""))
+            text = "\n".join(texts)
+            if p.returncode == 0:
+                break
+            tail = " | ".join(texts[-1].strip().splitlines()[-5:])
+            blamed = _blamed_ligand(texts[-1], entries)
+            if blamed is None:
+                raise UniDockError(f"unidock_tools exited with {p.returncode}: {tail}")
+            if len(crashed) >= MAX_INVALID_LIGANDS:
+                raise UniDockError(
+                    f"unidock_tools could not write an output file for "
+                    f"{len(crashed) + 1} ligand(s) of this draw, more than the "
+                    f"{MAX_INVALID_LIGANDS} it may shed (upstream issue #205): "
+                    f"{', '.join(i for i, _r in crashed)}, {Path(blamed[0]).stem}")
+            entry, path = blamed
+            entries = [e for e in entries if e != entry]
+            crashed.append((Path(entry).stem,
+                            f"unidock_tools could not read this ligand's output file "
+                            f"({path}), which failed the whole batch (upstream issue "
+                            f"#205); the ligand is dropped and the draw re-run without it"))
+            attempt_index = work / INDEX_NAME
+            _atomic_text(attempt_index, "\n".join(entries) + "\n")
         tmp_out = work / "merged.sdf"
-        n, dropped = collect(savedir, tmp_out, work / "filtered.tsv")
+        n, dropped = collect(savedir, tmp_out, work / "filtered.tsv", crashed)
         if n == 0:
             raise UniDockError("unidock_tools produced no usable record "
                                f"({len(dropped)} ligand(s) filtered)")

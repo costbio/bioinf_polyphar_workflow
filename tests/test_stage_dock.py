@@ -1805,3 +1805,98 @@ def test_merge_brings_the_engines_drop_record_home_from_the_bundle(run_folder, t
     dock.filtered_path(bl, u).write_text("id\treason\n3\t" + FILTER_REASON + "\n")
     dock_merge.run(layout, args, Prog())
     assert dock.filtered_path(layout, u).is_file()
+
+
+# --- a ligand whose OUTPUT FILE the engine never wrote (Uni-Dock issue #205, second half)
+#
+# The half that cost the v2 study 33 units across net1/net2/net3 and Cluster4. When a
+# ligand's score blows up, Uni-Dock either writes a readable non-physical number -- which
+# `collect` drops, above -- or fails to write that ligand's output file at all, and
+# `unidock_tools`' own result collection then dies with
+#   OSError: File error: Invalid input file .../docking_results/<stem>_out.sdf
+# taking the whole ~2,000-ligand unit with it. The seed is part of the unit key, so a retry
+# reruns an identical computation and crashes identically: 1WRK_A_P_1/r0 failed on ligand
+# 1652 in NINE separate sessions. Nothing but dropping that ligand can ever finish the unit.
+
+CRASH_TAIL = "docking_results/3_out.sdf"
+
+
+def test_a_ligand_whose_output_file_is_invalid_is_dropped_not_fatal(gpu_run_folder,
+                                                                    tmp_path, monkeypatch):
+    """The unit must come back with the other ligands, not die for one of them."""
+    layout, calls = gpu_run_folder
+    monkeypatch.setenv("FAKE_UNIDOCK_CRASH_IDS", "3")
+    index = unidock.split_library(layout.run_dir / "inputs" / "lib.sdf",
+                                  tmp_path / "split", "sha")
+    out, log = tmp_path / "r0.sdf", tmp_path / "r0.log"
+    unidock.run_unidock("rec.pdbqt", index, (0, 0, 0), (10, 10, 10), out, log, seed=42)
+
+    ids = {r.fields["ID"] for r in dock._records(out.read_text())}
+    assert "3" not in ids and "4" in ids
+    rows = pd.read_csv(tmp_path / "r0.filtered.tsv", sep="\t", dtype=str)
+    assert list(rows.id) == ["3"]
+    assert "issue #205" in rows.reason[0] and CRASH_TAIL in rows.reason[0]
+    assert "dropped 3:" in log.read_text()
+    assert len(calls.read_text().splitlines()) == 1    # the crashed attempt logs nothing
+
+
+def test_the_shared_split_index_is_not_edited_when_a_ligand_is_dropped(gpu_run_folder,
+                                                                       tmp_path,
+                                                                       monkeypatch):
+    """One split library serves every unit of the run, and units run concurrently. Pruning
+    the ligand out of THAT file would silently shorten every other target's screen."""
+    layout, _ = gpu_run_folder
+    monkeypatch.setenv("FAKE_UNIDOCK_CRASH_IDS", "3")
+    index = unidock.split_library(layout.run_dir / "inputs" / "lib.sdf",
+                                  tmp_path / "split", "sha")
+    before = index.read_text()
+    unidock.run_unidock("rec.pdbqt", index, (0, 0, 0), (10, 10, 10), tmp_path / "r0.sdf",
+                        tmp_path / "r0.log", seed=42)
+    assert index.read_text() == before
+
+
+def test_a_crash_that_names_no_library_ligand_is_still_fatal(gpu_run_folder, tmp_path,
+                                                             monkeypatch):
+    """Only a crash that identifies a ligand can be answered by dropping one. Anything else
+    is a broken run and must stay a failure rather than be retried blind."""
+    layout, _ = gpu_run_folder
+    monkeypatch.setenv("FAKE_UNIDOCK_VERSION", "Uni-Dock v1.0.0")    # fails, names nothing
+    index = unidock.split_library(layout.run_dir / "inputs" / "lib.sdf",
+                                  tmp_path / "split", "sha")
+    with pytest.raises(unidock.UniDockError):
+        unidock.run_unidock("rec.pdbqt", index, (0, 0, 0), (10, 10, 10),
+                            tmp_path / "r0.sdf", tmp_path / "r0.log", seed=42)
+
+
+def test_a_run_that_keeps_crashing_gives_up_rather_than_shedding_the_library(gpu_run_folder,
+                                                                            tmp_path,
+                                                                            monkeypatch):
+    """Dropping ligand after ligand would eventually "succeed" on a fraction of the screen.
+    Past a handful this is not a bad ligand, it is a broken run."""
+    layout, _ = gpu_run_folder
+    monkeypatch.setattr(unidock, "MAX_INVALID_LIGANDS", 2)
+    monkeypatch.setenv("FAKE_UNIDOCK_CRASH_IDS", "3,4,5")
+    index = unidock.split_library(layout.run_dir / "inputs" / "lib.sdf",
+                                  tmp_path / "split", "sha")
+    out = tmp_path / "r0.sdf"
+    with pytest.raises(unidock.UniDockError, match="3 ligand"):
+        unidock.run_unidock("rec.pdbqt", index, (0, 0, 0), (10, 10, 10), out,
+                            tmp_path / "r0.log", seed=42)
+    assert not out.exists()
+    assert not (tmp_path / "r0.filtered.tsv").exists()
+
+
+def test_the_crashing_ligand_becomes_an_exclusion_in_the_run_folder(gpu_run_folder,
+                                                                    monkeypatch):
+    """End to end: this is what the 33 stranded units needed. The target completes, and the
+    drug the screen has no score for is named beside the results."""
+    layout, _ = gpu_run_folder
+    monkeypatch.setenv("FAKE_UNIDOCK_CRASH_IDS", "3")
+    counts = dock.run(layout, _gpu_args(), Prog())
+    assert counts["complete"] == 2 and counts["incomplete_targets"] == 0
+    assert counts["excluded_ligands"] == 2
+    rows = pd.read_csv(layout.docking / LABELS[0] / dock.EXCLUSIONS_FILE, sep="\t",
+                       dtype=str)
+    assert list(rows.ligand_id) == ["3"]
+    assert list(rows.replicates) == ["r0,r1,r2"]
+    assert "issue #205" in rows.reason[0]
