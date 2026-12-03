@@ -249,11 +249,26 @@ if ! docker image inspect "polyphar:$tag" >/dev/null 2>&1; then
      Available: $(docker images --format '{{.Repository}}:{{.Tag}}' polyphar 2>/dev/null | tr '\n' ' ')"
 fi
 
-commit="$(cd "$repo" && git rev-parse HEAD)"
+commit="${POLYPHAR_WORKER_COMMIT:-$(cd "$repo" && git rev-parse HEAD)}"
 if ! (cd "$repo" && git diff --quiet HEAD -- polyphar); then
     die "the polyphar package has uncommitted changes. The worker installs polyphar from
      the commit you pin, so the GPU would run different code than this host planned.
      Commit and push first."
+fi
+# Committed is not the same as PUSHED. The worker installs polyphar over the network with
+# pip + git, so the commit must exist on the REMOTE; one that is only local -- a patch
+# applied on this host, a commit not yet pushed -- dies on the VM with
+# "git fetch ... exit code 128" AFTER a session has been allocated, and a retry loop then
+# burns sessions indefinitely without ever drawing a unit. net3 lost about two hours that
+# way. One fetch here fails before any GPU is asked for.
+(cd "$repo" && git fetch -q origin) >/dev/null 2>&1 || true
+if ! (cd "$repo" && git branch -r --contains "$commit" 2>/dev/null | grep -q .); then
+    die "commit $commit is not on any remote branch, so the worker cannot install it and
+     the VM will fail with 'git fetch ... exit code 128' once a session is already running.
+     Push it first, or pin an already-pushed commit for the worker alone:
+         POLYPHAR_WORKER_COMMIT=<sha>
+     That is only safe when the unpushed changes do not affect how a unit is DRAWN -- the
+     merge and summary run on this host, not on the VM."
 fi
 
 # --- 1. export ------------------------------------------------------------------------
