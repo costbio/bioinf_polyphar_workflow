@@ -2042,7 +2042,21 @@ def control_view(layout, args):
     Export and merge therefore need exactly that same substitution and nothing else, which
     is why there is no control-export/control-worker/control-merge triple. The worker needs
     no change at all: a bundle is self-contained.
+
+    The replicate count is part of that substitution. `control` draws
+    `control.DEFAULT_REPLICATES` (1) because it asks whether a score means anything, not
+    how much it jitters, and it reads replicate 0 alone (`--poses first`). Export and merge
+    build their own parsers from `dock.add_arguments`, so before this they silently used
+    dock's 3: `dock-export --control` planned 3x the units the stage would ever read, and
+    `dock-merge --control` then called every target incomplete until all three existed. On
+    net1 that was 1425 units instead of 475 -- two thirds of a multi-hour GPU budget spent
+    on draws nothing reads. Those two parsers default `replicates` to None so an explicit
+    `--replicates` still wins; None here means "whatever this view's stage uses".
     """
+    if getattr(args, "replicates", DEFAULT_REPLICATES) is None:
+        from polyphar.stages import control as control_stage
+        args.replicates = (control_stage.DEFAULT_REPLICATES
+                           if getattr(args, "control", False) else DEFAULT_REPLICATES)
     if not getattr(args, "control", False):
         return layout, None
     from polyphar.stages import control as control_stage

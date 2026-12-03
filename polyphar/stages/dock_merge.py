@@ -89,6 +89,9 @@ def add_arguments(parser) -> None:
     parser.add_argument("--bundle", required=True,
                         help="bundle directory worked by `polyphar dock-worker`")
     parser.add_argument("--control", action="store_true", help=dock.CONTROL_FLAG_HELP)
+    # None = "this view's own default": dock's 3, or control's 1 when --control
+    # is given. dock.control_view resolves it. An explicit --replicates still wins.
+    parser.set_defaults(replicates=None)
 
 
 def _bundle(args):

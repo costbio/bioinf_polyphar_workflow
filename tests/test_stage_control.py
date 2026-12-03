@@ -1037,3 +1037,51 @@ def test_a_host_with_no_engine_prepares_the_library_and_stops(run_folder, monkey
 
     # and it left no stale PASS behind for stats to read
     assert not (layout.run_dir / control.INPUTS_POSITIVE_CONTROL).exists()
+
+
+def test_export_and_merge_use_the_controls_replicate_count_not_docks():
+    """`--control` substitutes the replicate count too, not just the layout and library.
+
+    dock-export/dock-merge build their parsers from `dock.add_arguments`, whose
+    `--replicates` default is 3. The control draws 1 and reads replicate 0 alone, so an
+    unfixed export planned three times the units the stage would ever look at -- on net1,
+    1425 instead of 475 -- and merge then called every target incomplete until all three
+    existed. An explicit `--replicates` must still win, for both views.
+    """
+    import argparse
+
+    from polyphar.stages import dock, dock_export, dock_merge
+
+    # dock-merge requires --bundle; dock-export does not
+    for mod, required in ((dock_export, []), (dock_merge, ["--bundle", "b"])):
+        p = argparse.ArgumentParser()
+        mod.add_arguments(p)
+
+        def resolve(a):
+            # the count is resolved before the library is looked for, so the --control
+            # cases legitimately raise once that is done; the assertion is on args
+            try:
+                dock.control_view(_LayoutStub(), a)
+            except FileNotFoundError:
+                pass
+            return a
+
+        ctl = p.parse_args([*required, "--control"])
+        assert ctl.replicates is None, "the parser must defer, not bake in dock's 3"
+        assert resolve(ctl).replicates == control.DEFAULT_REPLICATES == 1
+
+        prod = p.parse_args([*required])
+        assert resolve(prod).replicates == dock.DEFAULT_REPLICATES == 3
+
+        typed = p.parse_args([*required, "--control", "--replicates", "5"])
+        assert resolve(typed).replicates == 5, "an explicit --replicates must survive"
+
+
+class _LayoutStub:
+    """control_view resolves replicates before it touches the layout; for the --control
+    branch it then needs a library, which these cases never reach because the assertion is
+    on args. run_dir is enough to construct the ControlLayout if it ever does."""
+    run_dir = Path(".")
+
+    def __getattr__(self, name):
+        raise AssertionError(f"control_view should not need layout.{name} here")

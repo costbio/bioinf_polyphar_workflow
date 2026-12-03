@@ -39,6 +39,9 @@ def add_arguments(parser) -> None:
                         help="export at most this many (target, replicate) units "
                              "(default: all outstanding ones)")
     parser.add_argument("--control", action="store_true", help=dock.CONTROL_FLAG_HELP)
+    # None = "this view's own default": dock's 3, or control's 1 when --control
+    # is given. dock.control_view resolves it. An explicit --replicates still wins.
+    parser.set_defaults(replicates=None)
     parser.add_argument("--engine-version", default=None,
                         help="engine version to put in the unit keys when this host has no "
                              "engine binary (e.g. 'Uni-Dock 1.2.0'); without it the local "
