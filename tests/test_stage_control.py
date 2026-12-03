@@ -1039,6 +1039,78 @@ def test_a_host_with_no_engine_prepares_the_library_and_stops(run_folder, monkey
     assert not (layout.run_dir / control.INPUTS_POSITIVE_CONTROL).exists()
 
 
+@pytest.mark.openbabel
+def test_a_prepared_only_manifest_is_not_a_finished_stage(run_folder, monkeypatch):
+    """The prepared-only run must not close the stage against the re-run it asks for.
+
+    `_finish` writes a manifest on every path, including the one that stopped before the
+    engine, and `_finished` compared only the fingerprint. So the second `polyphar control`
+    -- the one the first run's own message instructs the operator to run after merging the
+    GPU bundle -- short-circuited and returned the prepared-only counts. On net1 that left
+    inputs/positive_control.json unwritten with all 475 draws complete on disk.
+    """
+    from polyphar.stages import dock
+    from polyphar.stages import dock_unidock as unidock
+
+    layout = run_folder
+    monkeypatch.setattr(unidock, "gpu_model", lambda: None)
+    monkeypatch.setattr(dock, "require_engine_host",
+                        lambda a: (_ for _ in ()).throw(RuntimeError("no CUDA GPU found")))
+    args = _args(engine="unidock")
+
+    counts = control.run(layout, args, Prog())
+    assert counts.get("prepared_only") is True
+    assert (control.stage_dir(layout) / "manifest.json").is_file()   # it is still written
+
+    # ... but it does not mean done, and the work is still reported as outstanding
+    assert control._finished(layout, args) is False
+    assert control.units(layout, args).count > 0
+
+
+@pytest.mark.openbabel
+def test_the_readouts_are_computed_on_a_host_with_no_engine_once_the_draws_exist(
+        run_folder, monkeypatch):
+    """The second half of the GPU-less path: merge happened, now compute.
+
+    The readouts are pure file reading -- self_rank.csv, the poses, library_percentile.csv
+    all come off disk -- so once every replicate is recorded the engine is irrelevant.
+    `control` demanded one anyway, and `dock.run` demanded one again whenever execute was
+    true, so the stage prepared, exported and merged and then refused the one step it had
+    every input for. This is the whole round trip's last leg.
+    """
+    from polyphar.stages import dock
+    from polyphar.stages import dock_unidock as unidock
+
+    layout = run_folder
+    args = _args()
+    control.run(layout, args, Prog())          # stands in for export -> worker -> merge
+    d = control.stage_dir(layout)
+    installed = layout.run_dir / control.INPUTS_POSITIVE_CONTROL
+    expected = json.loads(installed.read_text())
+    lib = control.library_path(layout)
+    lib_bytes = lib.read_bytes()
+
+    # back to the state POSEIDON was in: the draws are on disk, the readouts are not
+    (d / "manifest.json").unlink()
+    (d / control.POSITIVE_CONTROL).unlink()
+    installed.unlink()
+    assert (d / "docking" / "manifest.json").is_file()
+
+    # and now the host has no engine at all
+    monkeypatch.setattr(unidock, "gpu_model", lambda: None)
+    monkeypatch.setattr(dock, "require_engine_host",
+                        lambda a: (_ for _ in ()).throw(RuntimeError("no CUDA GPU found")))
+    prog = Prog()
+    counts = control.run(layout, args, prog)
+
+    assert not counts.get("prepared_only"), "it stopped again with nothing left to dock"
+    assert prog.calls == [], "it re-docked draws that were already recorded"
+    assert json.loads(installed.read_text()) == expected
+    assert counts["self_ranked"] == 1 and counts["poses"] == 2
+    # the rewrite must not move the library hash, or every recorded unit key would change
+    assert lib.read_bytes() == lib_bytes
+
+
 def test_export_and_merge_use_the_controls_replicate_count_not_docks():
     """`--control` substitutes the replicate count too, not just the layout and library.
 

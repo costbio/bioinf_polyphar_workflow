@@ -1164,6 +1164,16 @@ def _finished(layout, args) -> bool:
         data = json.loads((stage_dir(layout) / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
+    # A prepared-only run wrote the co-crystal library and stopped BEFORE the engine, and
+    # its own message tells the user to work the bundle elsewhere and "run `polyphar
+    # control` again to compute the readouts". Counting that manifest as finished made the
+    # second run impossible: it short-circuited here and returned the prepared-only counts,
+    # so on a GPU-less host inputs/positive_control.json was never written even with all
+    # the docking complete on disk. Preparing is not finishing. Re-running is safe for the
+    # draws already made, because write_control_library rewrites the SDF only when its
+    # bytes change, so the library hash the unit keys embed does not move.
+    if (data.get("counts") or {}).get("prepared_only"):
+        return False
     fp = fingerprint(layout, args)
     return bool(fp) and data.get("fingerprint") == fp
 
@@ -1282,22 +1292,35 @@ def run(layout, args, progress) -> dict:
             return _finish(layout, args, d, counts, rows, None)
 
         dargs = dock_args(args)
+        clayout = ControlLayout(layout.run_dir)
+        # The engine is needed only for draws that are still OUTSTANDING. Once a GPU host's
+        # bundle has been merged, every replicate is on disk and the readouts below are
+        # pure file reading -- so demanding an engine unconditionally is what stranded the
+        # control on a GPU-less host: it prepared, exported and merged, and then refused to
+        # compute the readouts it already held every input for, leaving
+        # inputs/positive_control.json unwritten with the docking complete.
+        outstanding = dock.units(clayout, dargs, library=lib).count
         # The library is written by now, so a host with no engine can still prepare the
         # control and hand the docking to a GPU elsewhere. Stopping here with a message
         # beats raising: the co-crystal SDF and labels.csv are the inputs
         # `dock-export --control` needs, and they are already on disk.
-        try:
-            dock.require_engine_host(dargs)
-        except Exception as exc:
-            progress.note(
-                f"control: prepared {len(labels)} co-crystal ligand(s) and wrote {lib.name}, "
-                f"but this host cannot run the engine: {exc} "
-                f"Export the control's docking instead: `polyphar dock-export --control`, "
-                f"work the bundle where the GPU is, `polyphar dock-merge --control`, then "
-                f"run `polyphar control` again to compute the readouts.")
-            counts["prepared_only"] = True
-            return _finish(layout, args, d, counts, rows, None)
-        dock_counts = dock.run(ControlLayout(layout.run_dir), dargs, progress, library=lib)
+        if outstanding:
+            try:
+                dock.require_engine_host(dargs)
+            except Exception as exc:
+                progress.note(
+                    f"control: prepared {len(labels)} co-crystal ligand(s) and wrote "
+                    f"{lib.name}, but this host cannot run the engine: {exc} "
+                    f"Export the control's docking instead: `polyphar dock-export "
+                    f"--control`, work the bundle where the GPU is, `polyphar dock-merge "
+                    f"--control`, then run `polyphar control` again to compute the "
+                    f"readouts.")
+                counts["prepared_only"] = True
+                return _finish(layout, args, d, counts, rows, None)
+        # execute= only when there is something to draw: with nothing outstanding this is
+        # the same no-op merge-style call `dock-merge` makes, and it must not require a GPU.
+        dock_counts = dock.run(clayout, dargs, progress, library=lib,
+                               execute=bool(outstanding))
         counts.update({f"dock_{k}": v for k, v in dock_counts.items()})
         # dock's failures are the CONTROL's failures: folded in only as `dock_*` they are
         # invisible to cli.flagged(), so a control whose receptors would not prepare exits
