@@ -1099,6 +1099,11 @@ def test_run_stops_cleanly_before_dock_on_a_gpu_less_host(gpu_run_folder, monkey
     assert run_stage._gpu_stop(args, "dock") is not None
     assert run_stage._gpu_stop(args, "select") is None
     assert run_stage._gpu_stop(_args(), "dock") is None   # smina needs no GPU
+    # control must NOT be stopped here: its own run() writes the co-crystal library before
+    # it needs an engine, and `dock-export --control` cannot run until that file exists.
+    # Stopping it in preflight deadlocked a GPU-less host -- the export demanded the
+    # library and the only thing that writes it was never allowed to start.
+    assert run_stage._gpu_stop(args, "control") is None
 
     notes = []
     rc = run_stage._run_stages(__import__("polyphar.cli", fromlist=["cli"]), layout, args,

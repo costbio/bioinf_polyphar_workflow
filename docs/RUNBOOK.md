@@ -301,12 +301,25 @@ scales (Uni-Dock reads +0.326 kcal/mol less negative) and biases the percentile 
 So `control` needs the GPU too. It is not a separate stage triple — the same commands take
 `--control`:
 
-    $POLYPHAR control        # labels targets, writes the library, docks it on the GPU
-    $POLYPHAR control        # units now recorded -> computes the readouts
+    $POLYPHAR control        # the whole thing: library -> GPU round trip -> readouts
 
-The first `control` stops with a message rather than failing: the library it writes is the
-input the export needs. The last one finds every unit recorded and goes straight to the
-readouts.
+One command, not two. On a GPU-less host `$POLYPHAR control` now drives all three legs
+itself, printing each as it goes:
+
+    == control: labelling the panel and writing the co-crystal library (in the container)
+    == dock: no local GPU, so the work goes to the GPU host and comes back
+    == control: computing the readouts (in the container)
+
+The first leg stops with a message rather than failing: the library it writes
+(`inputs/control_cocrystal_ligands.sdf`) is the input `dock-export --control` needs. The
+last finds every unit recorded and goes straight to the readouts, writing
+`inputs/positive_control.json`.
+
+Until 2026-12-03 this was documented as `$POLYPHAR control` twice and **neither call could
+work on POSEIDON**: `run`'s preflight refused `control` outright for want of a GPU, so the
+library was never written, and the wrapper's round trip then refused for want of the
+library — a deadlock with no way in. If you are reading an older copy of this file, that is
+the bug, not your invocation.
 
 ### What `stats` needs that nothing else does
 

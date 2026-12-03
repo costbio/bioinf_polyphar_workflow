@@ -495,21 +495,19 @@ def _gpu_stop(args, name: str) -> str | None:
     -- has none. Everything up to dock is still worth doing there, so the run completes it
     and stops at dock with the export/worker/merge instructions, rather than failing.
 
-    `control` docks too (the co-crystal ligands), so it stops for the same reason."""
-    if name not in ("dock", "control"):
+    `control` is NOT stopped here, even though it docks too. Its own run() writes the
+    co-crystal library BEFORE it needs an engine, then catches `require_engine_host` and
+    returns `prepared_only` with the dock-export --control guidance (control.py). Stopping
+    it in preflight ran that branch out of reach: the library was never written, and
+    `dock-export --control` then refused for want of the very file this stage produces --
+    a deadlock with no way in on a GPU-less host. Let the stage run and stop itself."""
+    if name != "dock":
         return None
     from polyphar.stages import dock
     from polyphar.stages import dock_unidock as unidock
 
     if dock.engine_name(args) != dock.ENGINE_UNIDOCK or unidock.gpu_model() is not None:
         return None
-    if name == "control":
-        # the export/worker/merge path in NO_GPU_MESSAGE is dock's bundle, and there is no
-        # control-export: say what actually applies instead of pointing at the wrong tool.
-        return (unidock.NO_GPU_MESSAGE.split("Run the dock stage")[0]
-                + "`polyphar control` docks too (the co-crystal ligands) and has no "
-                  "export/merge split: run it on the GPU host against the same run folder, "
-                  "or use `--engine smina` for a CPU run.")
     return unidock.NO_GPU_MESSAGE
 
 

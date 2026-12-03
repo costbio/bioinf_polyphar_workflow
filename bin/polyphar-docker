@@ -266,10 +266,32 @@ if [ "$want_roundtrip" = 1 ]; then
         case "$rt_rc" in 0|3|4) rt_rc=0 ;; *) exit "$rt_rc" ;; esac
     fi
 
+    # `control` exports a library that does not exist until the stage itself writes it, so
+    # the round trip cannot be the first thing that runs. The in-container pass labels the
+    # panel, writes inputs/control_cocrystal_ligands.sdf and stops at the missing engine
+    # (control.py `prepared_only`) -- which is exactly the input dock-export --control
+    # needs. Without this, bare `control` on a GPU-less host deadlocked: the export
+    # demanded the file and nothing was ever allowed to produce it.
+    if [ "${1:-}" = control ]; then
+        echo "== control: labelling the panel and writing the co-crystal library (in the container)"
+        POLYPHAR_RUN_DIR="$run_dir" "$0" run --from control --to control \
+            "${passthru[@]}" || rt_rc=$?
+        case "$rt_rc" in 0|3|4) rt_rc=0 ;; *) exit "$rt_rc" ;; esac
+    fi
+
     echo "== dock: no local GPU, so the work goes to the GPU host and comes back"
     POLYPHAR_RUN_DIR="$run_dir" "$colab" "${roundtrip_args[@]}" \
         ${library:+--library "$library"} \
         ${dock_pass[@]+-- "${dock_pass[@]}"} || exit $?
+
+    # the units are recorded now, so the same stage goes straight to the readouts and
+    # writes inputs/positive_control.json -- the second `$POLYPHAR control` of the runbook,
+    # which bare `control` previously never reached either.
+    if [ "${1:-}" = control ]; then
+        echo "== control: computing the readouts (in the container)"
+        POLYPHAR_RUN_DIR="$run_dir" "$0" run --from control --to control "${passthru[@]}"
+        exit $?
+    fi
 
     if [ "${1:-}" = run ] && [ "${to:-$default_to_index}" -gt "$dock_i" ]; then
         echo "== stages after dock (in the container)"
