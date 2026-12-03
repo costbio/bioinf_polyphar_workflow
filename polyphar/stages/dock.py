@@ -1470,6 +1470,16 @@ def _write_exclusions(layout, t: Target, excluded: dict, library) -> None:
     _atomic_text(path, "\n".join(rows) + "\n")
 
 
+def recorded_num_modes(prov: dict) -> int:
+    """The pose cap to read a unit's record with: what that draw was asked for, else the
+    largest an engine writes unasked (smina's NUM_MODES; unidock_tools' 3 is smaller)."""
+    try:
+        n = int((prov.get("settings") or {}).get("num_modes"))
+    except (TypeError, ValueError):
+        return NUM_MODES
+    return n if n > 0 else NUM_MODES
+
+
 def _check_replicate(layout, t: Target, u: Unit, library):
     """(DataFrame, reason). Parse one replicate's record and check that EVERY library
     ligand has poses in it.
@@ -1481,11 +1491,17 @@ def _check_replicate(layout, t: Target, u: Unit, library):
     import math
 
     sdf, log = unit_paths(layout, u)[:2]
-    # The unit's provenance records which engine drew it, so the score field is chosen by
-    # the engine rather than by which field happens to appear first in the record.
-    score_field = SCORE_FIELD_OF.get(read_provenance(layout, u).get("engine_name"))
+    # The unit's provenance records which engine drew it AND what it was asked for, so both
+    # the score field and the pose cap come from the draw rather than from a module default.
+    # The cap exists to catch a malformed record, not to re-impose a pose count: reading a
+    # draw made with `--num-modes 20` against the 12 that smina happens to default to
+    # rejected every unit of a finished GPU run as "unusable result: ... has more than 12
+    # poses", with the poses themselves intact on disk.
+    prov = read_provenance(layout, u)
+    score_field = SCORE_FIELD_OF.get(prov.get("engine_name"))
     try:
-        df = parse_poses(sdf, library, t.label, score_field=score_field)
+        df = parse_poses(sdf, library, t.label, max_poses=recorded_num_modes(prov),
+                         score_field=score_field)
     except ValueError as exc:
         return None, (f"{u.name}: unusable result: {exc}; "
                       f"log: {_rel(log, layout.run_dir)}"), {}

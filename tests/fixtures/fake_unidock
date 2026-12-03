@@ -65,7 +65,9 @@ for path in index:
         continue
     n += 1
     out = []
-    for pose in (1, 2):
+    # The real engine writes --num_modes poses per ligand (its own default is 3);
+    # 2 keeps every test that does not ask for a count.
+    for pose in range(1, int(opt.get("--num_modes", 2)) + 1):
         score = 345.6 if lid in absurd else -int(lid) / 10 - pose / 100 + jitter
         out.append("rdkit_rewrote_the_title\n     RDKit          3D\n\n"
                    "  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n"

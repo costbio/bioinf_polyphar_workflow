@@ -1945,6 +1945,33 @@ def test_an_unset_num_modes_leaves_the_engines_own_argv_untouched():
     assert asked[asked.index("--num_modes") + 1] == "20"
 
 
+def test_a_draw_is_read_back_with_the_pose_cap_it_was_made_with(gpu_run_folder):
+    """The cap on `parse_poses` catches a MALFORMED record; it must not re-impose a pose
+    count the draw was never asked for.
+
+    It defaulted to NUM_MODES (12, smina's), so a finished `--num-modes 20` GPU run came
+    back `unusable result: ... has more than 12 poses` for every one of its 33 units, with
+    the poses intact on disk. Nothing in the run said the cap was the cause."""
+    layout, _ = gpu_run_folder
+    counts = dock.run(layout, _gpu_args(replicates=1, num_modes=20), Prog())
+    assert counts["complete"] == len(LABELS) and counts["failed"] == 0
+    u = _plan_of_engine(layout)[0]
+    assert dock.read_provenance(layout, u)["settings"]["num_modes"] == 20
+    sdf = layout.docking / LABELS[0] / "replicates" / "r0.sdf"
+    poses = dock.parse_poses(sdf, dock.read_library(HEAD20), LABELS[0], max_poses=20)
+    assert poses.Pose.max() == 20
+    assert (layout.docking / f"df_results_{LABELS[0]}.csv").is_file()
+
+
+def test_the_pose_cap_still_rejects_a_record_no_one_asked_to_grow():
+    """A draw with nothing recorded is read at NUM_MODES, which is what every recorded
+    draw used -- so the malformed-record check keeps its teeth."""
+    assert dock.recorded_num_modes({}) == dock.NUM_MODES
+    assert dock.recorded_num_modes({"settings": {}}) == dock.NUM_MODES
+    assert dock.recorded_num_modes({"settings": {"search_mode": "balance"}}) == dock.NUM_MODES
+    assert dock.recorded_num_modes({"settings": {"num_modes": 20}}) == 20
+
+
 def test_defining_the_padding_option_did_not_re_key_every_recorded_draw():
     """At the default, the key must be the one computed before --box-padding existed.
 
