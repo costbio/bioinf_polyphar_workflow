@@ -128,7 +128,26 @@ row counts span resumes and are not a current failure count.
 | net3 | usable | minor — 1 protein thin | partial, 0 of 3 gates pass |
 | Cluster1–4 | usable | clean | **none** |
 
-Ranked by cost-to-fix: F2 (no GPU, but forces re-running similarity → selection →
+**F2 repaired, 2026-12-03.** All 42 models re-fetched by re-running `polyphar
+structures` with the stage manifest moved aside (preserved as
+`manifest.json.pre-af-repair-20261203` in each run folder). The resume logic planned
+exactly the missing units and nothing else — net3 2, net2 8, net1 32 — and the cached
+SIFTS release was reused, so chain selection is unchanged. Verified: 32/32, 8/8, 2/2
+present on disk; `af_found` 416→448 (net1), 143→151 (net2), 191→193 (net3); `failed`
+→ 0 everywhere; `sifts_last_modified` identical; no other manifest count moved. AFDB is
+still at version 6, the same version the sibling models carry, so there is no version
+skew. Note the stage truncates `failed.tsv` on each run, so the original error rows now
+survive only in the preserved manifests and in this document.
+
+**This repair cannot propagate past `03_pdbfixer` right now.** `04_pockets` needs
+DoGSiteScorer 2, whose licence has expired; it is not installed on POSEIDON (only the
+`dogsitescorer-2.0.0-Linux-x64.tar.gz` tarball and a stale `DoGSiteScorer.conf` key).
+DoGSite3 1.3.0 at `/opt/ZBH/dogsite3/dogsite3` *is* licensed and working — verified it
+produces `out_desc.txt` and `out_P_*_res.pdb` — but it is the sensitivity-analysis tool,
+not the primary one the v2 pockets were built with. So the 42 models sit fixed in
+`02_structures` and the rest of the chain waits on re-licensing.
+
+Ranked by cost-to-fix: F2 (**done**; still forces re-running similarity → selection →
 docking for net1/net2), F1 (GPU, but small — the control panel is tens of targets),
 F5 (code only), F6 (two pockets).
 
