@@ -167,6 +167,15 @@ Three of these hops already have a test (`test_every_dock_option_reaches_the_gpu
 `test_a_draw_is_read_back_with_the_pose_cap_it_was_made_with`). Drive all three from
 the same table so a new setting cannot be added without covering every hop.
 
+**A1b. `--control-panel` never reaches the container.** Found 2026-12-03 while running
+net1 stats. `polyphar stats --control-panel RUNDIR` takes a *second* run folder, but
+`bin/polyphar-docker` mounts only the current one at `/work`, so any host path passed
+there is absent inside the container. Worked around with `POLYPHAR_DOCKER_OPTS -v
+<cluster1>:/control:ro`. This is the same hop that `--box-padding` fell through
+(`dock_opts`), reached by a different route: an option whose VALUE IS A PATH needs a
+mount, not just forwarding. The settings-travel table must cover path-valued options as
+their own case.
+
 **A2. No bare module default where a recorded value exists.**
 Audit every module-level constant (`NUM_MODES`, `EXHAUSTIVENESS`, `DEFAULT_BOX_PADDING`,
 `DEFAULT_SEARCH_MODE`, `DEFAULT_BATCH_SIZE`, `MAX_EXCLUDED_FRACTION`, …) at each use
