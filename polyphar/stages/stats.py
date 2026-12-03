@@ -184,6 +184,10 @@ PREREGISTERED_LIBRARY = "e-Drug3D_2083 (1,960 records surviving the dockability 
 # test_the_preregistration_is_the_one_this_code_was_written_against).
 PREREGISTRATION = "data/preregistration.md"
 PREREGISTRATION_SHA256 = "7e9c40bc1ff34ca33732a458b9b36047c50ae0179a6fe48989075a9404fcb082"
+# Amendment 1 is a SEPARATE document, so the original's hash above is untouched by
+# it -- the text that was fixed before any number existed stays verifiable as it was.
+AMENDMENT_1 = "data/preregistration-amendment-1.md"
+AMENDMENT_1_SHA256 = "c9e9e7580fc4e78cd80eb348e99da73a7a091050ff33e52c1f4fde0be5d7b099"
 # A ligand must be scored on at least this share of the panel's proteins AND of the panel's
 # targets to carry an M. 0.98, not 0.9: under informative missingness -- a ligand failing
 # where it fits worst, which is the realistic direction -- M is biased by up to
@@ -249,6 +253,16 @@ FAMILY_EXPLORATORY = "exploratory"
 FAMILY_CONTRAST = "contrast"
 # The pre-registered sensitivity analysis (step 3b), finer heavy-atom bins. Not primary.
 FAMILY_SENSITIVITY = "sensitivity"
+# Pre-registration AMENDMENT 1 (polyphar/data/preregistration-amendment-1.md):
+# the sparse-alternative arm. A mean over a drug set is near-blind to "a few of
+# them are strongly promiscuous", which is what polypharmacology predicts for
+# drugs never designed for it. This family asks a count question instead.
+FAMILY_TAIL = "tail"
+# Fixed by the amendment BEFORE any panel but net1 was analysed, and not
+# tunable per panel: top 5% at a protein, and 2 proteins is the least that can
+# mean "poly-" at all.
+HIT_PERCENTILE = 0.95
+MIN_HITS = 2
 DIRECTION = "positives > controls (one-sided)"
 DIRECTION_CONTRAST = ("M on the primary panel - M on the control panel, positives > "
                       "controls (one-sided, paired within ligand)")
@@ -379,6 +393,28 @@ def preregistration_path() -> Path:
     return Path(__file__).resolve().parents[1] / PREREGISTRATION
 
 
+def amendment_1_sha256() -> str:
+    """Amendment 1's sha256, verified against AMENDMENT_1_SHA256 and recorded in every
+    manifest, exactly as the pre-registration's is.
+
+    An amendment that can be edited after its arm has produced numbers is not an
+    amendment, so a mismatch is an error rather than a warning. The document is absent
+    only in a build that dropped package data; that is reported, never silently skipped."""
+    p = preregistration_path().parent / "preregistration-amendment-1.md"
+    if not p.is_file():
+        raise FileNotFoundError(
+            f"pre-registration amendment 1 is missing: {p}. It defines the `tail` arms, so "
+            f"a run that cannot read it cannot say what those arms were specified to be.")
+    got = sha256_file(p)
+    if got != AMENDMENT_1_SHA256:
+        raise ValueError(
+            f"amendment 1 does not match the code: {p}\n  on disk: {got}\n  "
+            f"expected: {AMENDMENT_1_SHA256}\nThe amendment fixes HIT_PERCENTILE and "
+            f"MIN_HITS before the panels are analysed; editing it afterwards is the thing "
+            f"it exists to prevent. Change both deliberately, in one commit.")
+    return got
+
+
 def preregistration_sha256() -> str:
     """The document's sha256 as it is on disk now. Raises if it is missing or if it does not
     match PREREGISTRATION_SHA256.
@@ -439,12 +475,11 @@ def percentiles(values) -> list:
 
 # --- step 2: M -------------------------------------------------------------------------
 
-def m_statistic(per_target: dict, protein_of: dict) -> dict:
-    """{ligand ID: (M, n_proteins, n_targets)} from {label: {ID: percentile}}.
+def protein_best(per_target: dict, protein_of: dict) -> tuple:
+    """({ID: {protein: max percentile over that protein's targets}}, {ID: n_targets}).
 
-    M = mean over PROTEINS of the max percentile over that protein's targets. A protein on
-    which the ligand was never scored does not contribute; `n_proteins` says how many did.
-    Weighting by target instead would count a protein contributing two pockets twice."""
+    Computed ONCE and shared by `m_statistic` and `multi_target`, so the mean arm and the
+    count arm can never come to disagree about what a ligand did at a protein."""
     best: dict = {}      # ID -> {protein: max percentile}
     hits: dict = {}      # ID -> number of targets
     for label, scores in per_target.items():
@@ -456,10 +491,50 @@ def m_statistic(per_target: dict, protein_of: dict) -> dict:
             if pct > d.get(protein, -1.0):
                 d[protein] = pct
             hits[lid] = hits.get(lid, 0) + 1
+    return best, hits
+
+
+def m_statistic(per_target: dict, protein_of: dict) -> dict:
+    """{ligand ID: (M, n_proteins, n_targets)} from {label: {ID: percentile}}.
+
+    M = mean over PROTEINS of the max percentile over that protein's targets. A protein on
+    which the ligand was never scored does not contribute; `n_proteins` says how many did.
+    Weighting by target instead would count a protein contributing two pockets twice."""
+    best, hits = protein_best(per_target, protein_of)
     out = {}
     for lid, by_protein in best.items():
         vals = list(by_protein.values())
         out[lid] = (sum(vals) / len(vals), len(vals), hits[lid])
+    return out
+
+
+def hit_count(per_target: dict, protein_of: dict,
+              hit_percentile: float = HIT_PERCENTILE) -> dict:
+    """{ligand ID: number of PROTEINS where it reaches `hit_percentile`} (amendment 1)."""
+    best, _hits = protein_best(per_target, protein_of)
+    return {lid: sum(1 for pct in by_protein.values() if pct >= hit_percentile)
+            for lid, by_protein in best.items()}
+
+
+def multi_target(per_target: dict, protein_of: dict,
+                 hit_percentile: float = HIT_PERCENTILE,
+                 min_hits: int = MIN_HITS) -> dict:
+    """{ligand ID: (indicator, n_proteins, n_targets)} -- pre-registration amendment 1.
+
+    The indicator is 1 when the ligand reaches `hit_percentile` at `min_hits` or more
+    PROTEINS, else 0. The tuple shape is deliberately the one `m_statistic` returns, so
+    `_usable_m` applies the SAME coverage rule to this arm without knowing about it: a
+    ligand too thinly scored to carry an M is too thinly scored to be called a
+    multi-target binder either.
+
+    Passing a 0/1 variable through `stratified_difference` makes the statistic a
+    stratified difference in PROPORTIONS, and the existing within-stratum label
+    permutation is exactly its null -- so this arm adds no new test and no new null."""
+    best, hits = protein_best(per_target, protein_of)
+    out = {}
+    for lid, by_protein in best.items():
+        n = sum(1 for pct in by_protein.values() if pct >= hit_percentile)
+        out[lid] = (1.0 if n >= min_hits else 0.0, len(by_protein), hits[lid])
     return out
 
 
@@ -1719,7 +1794,16 @@ def run(layout, args, progress) -> dict:
             rp = percentile_matrix(by_label)
             m_reps[i] = _usable_m(panel, m_statistic(rp, panel.protein_of), min_coverage,
                                   in_library)
-        per_panel[panel.name] = (panel, m_raw, m_pooled, m_reps)
+        # amendment 1: the same coverage rule, the same strata, a count instead of a mean
+        t_raw = multi_target(pct, panel.protein_of)
+        t_pooled = _usable_m(panel, t_raw, min_coverage, in_library)
+        t_reps = {}
+        for i, by_label in sorted(panel.replicates.items()):
+            rp = percentile_matrix(by_label)
+            t_reps[i] = _usable_m(panel, multi_target(rp, panel.protein_of),
+                                  min_coverage, in_library)
+        per_panel[panel.name] = (panel, m_raw, m_pooled, m_reps, t_pooled, t_reps,
+                                 hit_count(pct, panel.protein_of))
         _write_csv(d / f"m_statistic_{_safe(panel.name)}.csv",
                    M_COLUMNS + [f"M_r{i}" for i in sorted(m_reps)],
                    _m_table(panel, library, strata, min_coverage, m_raw, m_reps, sets))
@@ -1746,7 +1830,7 @@ def run(layout, args, progress) -> dict:
             below.append(where)
 
     for panel in panels:
-        _panel, _raw, m_pooled, m_reps = per_panel[panel.name]
+        _panel, _raw, m_pooled, m_reps, t_pooled, t_reps, _nhits = per_panel[panel.name]
         is_primary_panel = panel is primary
         ntg = {lid: v[2] for lid, v in _raw.items()}
         for drug_set in sorted(sets):
@@ -1762,6 +1846,22 @@ def run(layout, args, progress) -> dict:
                                          verdict if family != FAMILY_EXPLORATORY
                                          else f"exploratory ({verdict})", note,
                                          sizes=sizes, targets=ntg, balance_out=balance))
+            result_rows.append(_arm_rows(
+                panel, members, drug_set,
+                FAMILY_TAIL if drug_set == SET_HCC else FAMILY_EXPLORATORY,
+                t_pooled, t_reps, strata, args,
+                verdict if drug_set == SET_HCC else f"exploratory ({verdict})",
+                f"PRE-REGISTRATION AMENDMENT 1, the sparse-alternative arm: the statistic "
+                f"is the stratified difference in the PROPORTION of molecules reaching "
+                f"percentile {HIT_PERCENTILE} at {MIN_HITS} or more proteins, not a "
+                f"difference in mean M. It asks whether SOME of this set are "
+                f"multi-target, which a mean over the set is near-blind to. Specified "
+                f"after net1's mean arms were seen; net1 is the discovery set and this "
+                f"row is not confirmatory there"
+                + ("" if drug_set == SET_HCC else "; exploratory, uncorrected"),
+                sizes=sizes, targets=ntg,
+                arm_name=f"{drug_set} multi-target on {panel.name}",
+                balance_out=balance))
             surface.extend(_surface_for(panel, members, m_pooled, drug_set))
             if is_primary_panel:
                 drug_rows.extend(_per_drug(panel, members, m_pooled, strata, drug_set,
@@ -1819,6 +1919,32 @@ def run(layout, args, progress) -> dict:
             arm_name=f"{SET_HCC}: {panels[0].name} minus {panels[1].name}",
             direction=DIRECTION_CONTRAST, balance_out=balance))
 
+    # Amendment 1's own contrast: the SAME paired within-ligand test, on the count arm.
+    # This is the confirmable prediction the amendment does make -- that within a panel,
+    # the set matched to that panel's disease is multi-target on it and the mismatched set
+    # is not. It is a claim about one panel at a time, never about one panel confirming
+    # another: the panels are different proteins chosen from different subtype gene sets,
+    # so a different answer on net2 is a result about net2, not a failed replication.
+    if control is not None and SET_HCC in sets:
+        t_a = per_panel[panels[0].name][4]
+        t_b = per_panel[panels[1].name][4]
+        t_diff = paired_difference(t_a, t_b)
+        t_rep_diff = {}
+        for i in sorted(set(per_panel[panels[0].name][5]) & set(per_panel[panels[1].name][5])):
+            t_rep_diff[i] = paired_difference(per_panel[panels[0].name][5][i],
+                                              per_panel[panels[1].name][5][i])
+        result_rows.append(_arm_rows(
+            panels[0], sets[SET_HCC], SET_HCC, FAMILY_CONTRAST, t_diff, t_rep_diff,
+            strata, args, verdict,
+            f"AMENDMENT 1's contrast, paired within ligand on the multi-target indicator: "
+            f"reaching percentile {HIT_PERCENTILE} at {MIN_HITS}+ proteins of "
+            f"{panels[0].name} but not of {panels[1].name}. The paired difference of two "
+            f"0/1 indicators is in [-1, 1] and is NOT comparable to the mean-M contrast "
+            f"above; read them side by side, never subtract one from the other",
+            sizes=sizes, targets=ntg,
+            arm_name=f"{SET_HCC} multi-target: work minus control",
+            balance_out=balance))
+
     if control is None:
         for row in result_rows:
             if row["family"] == FAMILY_PRIMARY:
@@ -1873,8 +1999,13 @@ def run(layout, args, progress) -> dict:
     write_manifest(d, STAGE,
                    args={"nprocs": getattr(args, "nprocs", 1), **_params(args)},
                    inputs=[p for p in inputs.values() if Path(p).is_file()],
-                   versions={"statistic_version": 2,
+                   versions={"statistic_version": 3,
                              "preregistration": PREREGISTRATION,
+                             "amendment_1": AMENDMENT_1,
+                             "amendment_1_sha256": amendment_1_sha256(),
+                             "amendment_1_sha256_expected": AMENDMENT_1_SHA256,
+                             "hit_percentile": HIT_PERCENTILE,
+                             "min_hits": MIN_HITS,
                              # the DOCUMENT, not a path string: a path records nothing, and
                              # an amendment made after the numbers exist left no trace.
                              "preregistration_sha256": preregistration_sha256(),
@@ -1956,7 +2087,7 @@ def _adjust(rows) -> None:
     The primary family is exactly the two pre-registered tests (HCC drugs on this panel,
     HCC drugs on the control panel); the subgroup family is the targeted / cytotoxic
     split. Nothing else is corrected, and nothing else is in a family."""
-    for family in (FAMILY_PRIMARY, FAMILY_SUBGROUP):
+    for family in (FAMILY_PRIMARY, FAMILY_SUBGROUP, FAMILY_TAIL):
         members = [r for r in rows if r["family"] == family and r["p_value"] != ""]
         if not members:
             continue
@@ -1979,6 +2110,9 @@ def _summary(panels, sets, strata, result_rows, verdict, unresolved, args,
            f"Pre-registered in `{PREREGISTRATION}` (sha256 "
            f"`{preregistration_sha256()[:16] or 'not on disk'}`); "
            "designed in `docs/superpowers/specs/2026-11-03-statistics-design.md`.", "",
+           f"The `{FAMILY_TAIL}` arms are added by `{AMENDMENT_1}` (sha256 "
+           f"`{amendment_1_sha256()[:16]}`), written after net1 was analysed and before "
+           f"any other panel was: on net1 they are **discovery**, not confirmation.", "",
            "## What the controls are", "",
            CONTROL_SET + ".", "",
            "## Positive control (pre-registered gate)", "",
@@ -2052,7 +2186,8 @@ def _summary(panels, sets, strata, result_rows, verdict, unresolved, args,
                          if r.get(f"stat_r{i}", "") != "")
         # the verdict must travel WITH the number: this table is what gets pasted into a
         # Methods draft, and it used to be byte-identical for pass, fail and absent.
-        mark = (r["family"] in (FAMILY_PRIMARY, FAMILY_SUBGROUP, FAMILY_CONTRAST)
+        mark = (r["family"] in (FAMILY_PRIMARY, FAMILY_SUBGROUP, FAMILY_CONTRAST,
+                                FAMILY_TAIL)
                 and not str(r["interpretable"]).startswith("yes"))
         p = f'{r["p_value"]} (UNINTERPRETABLE)' if mark and r["p_value"] != "" \
             else r["p_value"]
@@ -2073,8 +2208,8 @@ def _summary(panels, sets, strata, result_rows, verdict, unresolved, args,
     contrast = [r for r in result_rows if r["family"] == FAMILY_CONTRAST]
     prim = [r for r in result_rows if r["family"] == FAMILY_PRIMARY]
     out += ["## The pre-registered prediction: HCC-on-HCC > HCC-on-AD", ""]
-    if contrast:
-        c = contrast[0]
+    c = next((r for r in contrast if "multi-target" not in r["arm"]), None)
+    if c is not None:
         out += [f"Tested directly, as a **paired within-stratum permutation on "
                 f"M({panels[0].name}) - M({panels[1].name})** over the ligands carrying an "
                 f"`M` on both panels: statistic **{c['statistic']}**, "
@@ -2085,6 +2220,14 @@ def _summary(panels, sets, strata, result_rows, verdict, unresolved, args,
                 "other is not is the **difference-of-significance error**. The same "
                 "ligand carries an `M` on both panels, so the difference is paired within "
                 "ligand and every ligand-level nuisance cancels in it.", ""]
+    t = next((r for r in contrast if "multi-target" in r["arm"]), None)
+    if t is not None:
+        out += [f"The same contrast on **amendment 1's multi-target indicator** "
+                f"(reaching percentile {HIT_PERCENTILE} at {MIN_HITS}+ proteins): "
+                f"statistic **{t['statistic']}**, p **{t['p_value']}** (one-sided, "
+                f"uncorrected). A paired difference of two 0/1 indicators lies in "
+                f"[-1, 1] and is NOT on the same scale as the mean-M contrast above; "
+                f"read them side by side.", ""]
     if len(prim) == 2:
         a = next((r for r in prim if r["panel"] == panels[0].name), None)
         b = next((r for r in prim if r["panel"] != panels[0].name), None)

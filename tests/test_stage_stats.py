@@ -927,9 +927,12 @@ def test_the_prediction_has_its_own_contrast_arm(tmp_path):
     counts = stats.run(RunLayout(run), _args(run, control_panel=str(other)), _Progress())
     rows = _rows(run / "08_stats" / stats.RESULTS)
     contrast = [r for r in rows if r["family"] == "contrast"]
-    assert len(contrast) == 1 and counts["contrast_tests"] == 1
+    # two contrasts: the pre-registered one on M, then amendment 1's on the count arm.
+    # The pre-registered one is FIRST and is the one the summary reports as the
+    # prediction; the amendment never displaces it.
+    assert len(contrast) == 2 and counts["contrast_tests"] == 2
     c = contrast[0]
-    assert "minus" in c["arm"]
+    assert "minus" in c["arm"] and "multi-target" not in c["arm"]
     assert float(c["statistic"]) > 0 and float(c["p_value"]) < 0.05
     assert "paired" in c["direction"]
     # it is NOT in the Holm family of two
@@ -953,7 +956,7 @@ def test_the_contrast_is_null_when_both_panels_behave_the_same(tmp_path):
     _positive_set(run)
     stats.run(RunLayout(run), _args(run, control_panel=str(other)), _Progress())
     c = [r for r in _rows(run / "08_stats" / stats.RESULTS)
-         if r["family"] == "contrast"][0]
+         if r["family"] == "contrast" and "multi-target" not in r["arm"]][0]
     assert float(c["p_value"]) > 0.05
 
 
@@ -1301,3 +1304,164 @@ def test_the_ranking_column_is_the_one_the_preregistration_names():
     other = "score_mean" if stats.SCORE_COLUMN == "score_min" else "score_min"
     assert f"ranked by `{other}`" not in step1, \
         f"step 1 still says it ranks by {other}"
+
+
+# --- amendment 1: the multi-target (tail) arm -------------------------------------------
+
+def test_the_multi_target_indicator_fires_only_at_min_hits_proteins():
+    """I(d) = 1 iff the drug reaches HIT_PERCENTILE at MIN_HITS or more PROTEINS. One
+    protein is not polypharmacology, however strong it is."""
+    protein_of = {f"{p}_P_1": p for p in ("P1", "P2", "P3")}
+    per_target = {"P1_P_1": {"one": 0.99, "two": 0.99, "none": 0.99},
+                  "P2_P_1": {"one": 0.50, "two": 0.96, "none": 0.10},
+                  "P3_P_1": {"one": 0.50, "two": 0.20, "none": 0.10}}
+    out = stats.multi_target(per_target, protein_of)
+    assert out["one"][0] == 0.0          # top 5 % at one protein only
+    assert out["two"][0] == 1.0          # at two
+    assert out["none"][0] == 0.0         # 0.99 at one protein, nowhere else
+    assert stats.hit_count(per_target, protein_of) == {"one": 1, "two": 2, "none": 1}
+    # the exact boundary is inclusive, as the amendment writes it (>=)
+    assert stats.multi_target({"P1_P_1": {"x": 0.95}, "P2_P_1": {"x": 0.95}},
+                              protein_of)["x"][0] == 1.0
+    assert stats.multi_target({"P1_P_1": {"x": 0.95}, "P2_P_1": {"x": 0.9499}},
+                              protein_of)["x"][0] == 0.0
+
+
+def test_the_count_arm_counts_proteins_not_pockets():
+    """Two pockets of ONE protein both in the top 5 % is one hit, not two -- the same
+    protein weighting M uses. Otherwise a protein with many pockets manufactures
+    'polypharmacology' on its own."""
+    per_target = {"a_P_1": {"L": 0.99}, "a_P_2": {"L": 0.99}, "b_P_1": {"L": 0.10}}
+    protein_of = {"a_P_1": "P1", "a_P_2": "P1", "b_P_1": "P2"}
+    assert stats.hit_count(per_target, protein_of)["L"] == 1
+    assert stats.multi_target(per_target, protein_of)["L"] == (0.0, 2, 3)
+
+
+def test_the_two_arms_share_one_protein_aggregation():
+    """`m_statistic` and `multi_target` must not drift apart about what a ligand did at a
+    protein: both read `protein_best`, and both report the same coverage tuple."""
+    rng = random.Random(3)
+    protein_of = {f"P{p}_P_{k}": f"P{p}" for p in range(6) for k in (1, 2)}
+    per_target = {label: {str(i): rng.random() for i in range(20)}
+                  for label in protein_of}
+    m = stats.m_statistic(per_target, protein_of)
+    t = stats.multi_target(per_target, protein_of)
+    assert set(m) == set(t)
+    for lid in m:
+        assert m[lid][1:] == t[lid][1:]           # same n_proteins, same n_targets
+    best, _hits = stats.protein_best(per_target, protein_of)
+    for lid, by_protein in best.items():
+        assert m[lid][0] == pytest.approx(sum(by_protein.values()) / len(by_protein))
+
+
+def test_an_indicator_through_the_permutation_test_is_a_difference_in_proportions():
+    """The amendment adds no new test: a 0/1 variable through the EXISTING stratified
+    difference is a difference in proportions, with the same permutation null."""
+    values = [1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    positive = [True, True, True, False, False, False, False, False]
+    stratum = ["s"] * 8
+    stat, detail = stats.stratified_difference(values, positive, stratum)
+    assert stat == pytest.approx(2 / 3 - 1 / 5)   # proportions, not means of anything else
+    assert detail["s"]["mean_positive"] == pytest.approx(2 / 3)
+    out = stats.permutation_test(values, positive, stratum, n_perm=200, seed=1)
+    assert out["statistic"] == pytest.approx(stat)
+    assert 0.0 < out["p_value"] <= 1.0
+
+
+def test_the_count_arm_sees_a_sparse_effect_the_mean_arm_dilutes():
+    """The reason the arm exists, as a power statement rather than a size one.
+
+    Three of nine positives bind the top 5 % of two proteins; the other six are typical.
+    The mean arm dilutes those three over nine and tests them against a null whose width
+    comes from how much `M` varies between ligands -- so it misses. The count arm asks a
+    rare question, so three positives out of nine is extreme under its own null. The two
+    statistics are on different scales and are NOT compared to each other: the p-values
+    are."""
+    proteins = [f"P{n}" for n in range(10)]
+    protein_of = {f"{p}_P_1": p for p in proteins}
+    ids = [str(i) for i in range(100)]
+    positives = set(ids[:9])
+    promiscuous = set(ids[:3])
+    # one baseline percentile per ligand, the same at every protein: M varies a lot
+    # between ligands (that is the mean arm's null width) and nothing reaches 0.95.
+    base = {lid: ((i * 37) % 100 + 0.5) / 100 * 0.9 for i, lid in enumerate(ids)}
+    per_target = {}
+    for n, prot in enumerate(proteins):
+        scores = dict(base)
+        if n < 2:                      # top 5 % at exactly two proteins
+            for lid in promiscuous:
+                scores[lid] = 0.99
+        per_target[f"{prot}_P_1"] = scores
+
+    m = stats.m_statistic(per_target, protein_of)
+    t = stats.multi_target(per_target, protein_of)
+    pos = [lid in positives for lid in ids]
+    one = ["s"] * len(ids)
+    m_out = stats.permutation_test([m[lid][0] for lid in ids], pos, one,
+                                   n_perm=2000, seed=5)
+    t_out = stats.permutation_test([t[lid][0] for lid in ids], pos, one,
+                                   n_perm=2000, seed=5)
+
+    assert stats.hit_count(per_target, protein_of)["0"] == 2
+    assert t_out["statistic"] == pytest.approx(3 / 9)   # a third of the set, none else
+    assert t_out["p_value"] < 0.02, "the count arm must see three of nine"
+    assert m_out["p_value"] > 0.1, "the mean arm must miss it (that is the point)"
+
+
+def test_the_amendment_is_the_one_this_code_was_written_against():
+    """The constants are fixed by the amendment BEFORE any panel but net1 was analysed.
+    Editing the document afterwards is exactly the thing the hash exists to catch."""
+    assert stats.amendment_1_sha256() == stats.AMENDMENT_1_SHA256
+    doc = (Path(stats.__file__).resolve().parent.parent / "data"
+           / "preregistration-amendment-1.md").read_text()
+    assert f"**{stats.HIT_PERCENTILE}**" in doc and f"**{stats.MIN_HITS}**" in doc
+    assert "NOT confirmatory" in doc          # the subtypes are different panels
+    assert "net1" in doc and "discovery" in doc
+
+
+def test_amendment_1_sha256_refuses_an_edited_document(tmp_path, monkeypatch):
+    monkeypatch.setattr(stats, "AMENDMENT_1_SHA256", "0" * 64)
+    with pytest.raises(ValueError) as e:
+        stats.amendment_1_sha256()
+    assert "HIT_PERCENTILE" in str(e.value) and "MIN_HITS" in str(e.value)
+
+
+def test_the_tail_arm_is_reported_and_corrected_within_itself(tmp_path):
+    """A family of two mirroring the primary family -- NOT merged into it, and it changes
+    no p already reported."""
+    run, _ = _run_folder(tmp_path, name="net1")
+    other, _ = _run_folder(tmp_path, name="cluster3", effect=0.0, n_proteins=6,
+                           two_pockets_for=())
+    _positive_set(run)
+    stats.run(RunLayout(run), _args(run, control_panel=str(other)), _Progress())
+
+    rows = _rows(run / "08_stats" / stats.RESULTS)
+    tail = [r for r in rows if r["family"] == "tail"]
+    assert len(tail) == 2 and {r["panel"] for r in tail} == {"net1", "cluster3"}
+    assert all(r["drug_set"] == "hcc" for r in tail)
+    for r in tail:
+        assert r["adjustment"] == "holm(tail, m=2)"
+        assert float(r["p_adjusted"]) >= float(r["p_value"])
+        assert str(stats.HIT_PERCENTILE) in r["note"] and str(stats.MIN_HITS) in r["note"]
+    assert stats.holm([float(r["p_value"]) for r in tail]) == pytest.approx(
+        [float(r["p_adjusted"]) for r in tail])
+    # the primary family is untouched: still exactly two, still corrected as two
+    primary = [r for r in rows if r["family"] == "primary"]
+    assert len(primary) == 2
+    assert all(r["adjustment"] == "holm(primary, m=2)" for r in primary)
+    # and the paired tail contrast is there, uncorrected like the M contrast
+    contrast = [r for r in rows if r["family"] == "contrast"]
+    assert len(contrast) == 2
+    assert any("proteins" in r["note"] for r in contrast)
+
+
+def test_the_manifest_records_the_amendment_and_its_constants(tmp_path):
+    run, _ = _run_folder(tmp_path)
+    _positive_set(run)
+    stats.run(RunLayout(run), _args(run), _Progress())
+    versions = json.loads((run / "08_stats" / "manifest.json").read_text())["versions"]
+    assert versions["amendment_1_sha256"] == stats.AMENDMENT_1_SHA256
+    assert versions["amendment_1_sha256_expected"] == stats.AMENDMENT_1_SHA256
+    assert versions["hit_percentile"] == stats.HIT_PERCENTILE
+    assert versions["min_hits"] == stats.MIN_HITS
+    assert versions["statistic_version"] == 3
