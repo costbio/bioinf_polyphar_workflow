@@ -1066,6 +1066,12 @@ def test_a_prepared_only_manifest_is_not_a_finished_stage(run_folder, monkeypatc
     assert control._finished(layout, args) is False
     assert control.units(layout, args).count > 0
 
+    # and `run`'s own gate -- 0 units + a manifest = skipped -- must not close it either.
+    # Fixing only _finished moved the skip one layer out instead of removing it: after the
+    # merge there are 0 units left, so this hook is the only thing that reaches the
+    # readout pass from `polyphar run`.
+    assert control.needs_rerun(layout, args)
+
 
 @pytest.mark.openbabel
 def test_the_readouts_are_computed_on_a_host_with_no_engine_once_the_draws_exist(
@@ -1109,6 +1115,8 @@ def test_the_readouts_are_computed_on_a_host_with_no_engine_once_the_draws_exist
     assert counts["self_ranked"] == 1 and counts["poses"] == 2
     # the rewrite must not move the library hash, or every recorded unit key would change
     assert lib.read_bytes() == lib_bytes
+    # and now that the readouts exist, the stage is genuinely done: no rerun is demanded
+    assert control.needs_rerun(layout, args) is None
 
 
 def test_export_and_merge_use_the_controls_replicate_count_not_docks():

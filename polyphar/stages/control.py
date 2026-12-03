@@ -1159,20 +1159,45 @@ def fingerprint(layout, args) -> str | None:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _prepared_only(layout) -> bool:
+    """Whether the manifest on disk is a run that stopped BEFORE the engine.
+
+    That pass writes the co-crystal library and nothing else, and its own message tells the
+    operator to work the bundle on a GPU host and "run `polyphar control` again to compute
+    the readouts". Three separate resume gates each had to be taught that this is not a
+    finished stage, so the test is written once here."""
+    try:
+        data = json.loads((stage_dir(layout) / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool((data.get("counts") or {}).get("prepared_only"))
+
+
+def needs_rerun(layout, args) -> str | None:
+    """Why a control with nothing left to dock must still run again, or None.
+
+    `run` skips any stage with 0 units and a manifest, and after the bundle is merged the
+    control has exactly that shape -- every draw recorded, a manifest from the prepared-only
+    pass, and no readouts. So the readout pass was unreachable from `polyphar run` for the
+    same reason it was unreachable from `_finished`, and fixing only the latter moved the
+    skip one layer out instead of removing it. This is the hook `run` provides for it."""
+    if _prepared_only(layout):
+        return ("its last pass only prepared the co-crystal library and stopped before the "
+                "engine, so the readouts were never computed")
+    return None
+
+
 def _finished(layout, args) -> bool:
     try:
         data = json.loads((stage_dir(layout) / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    # A prepared-only run wrote the co-crystal library and stopped BEFORE the engine, and
-    # its own message tells the user to work the bundle elsewhere and "run `polyphar
-    # control` again to compute the readouts". Counting that manifest as finished made the
-    # second run impossible: it short-circuited here and returned the prepared-only counts,
-    # so on a GPU-less host inputs/positive_control.json was never written even with all
-    # the docking complete on disk. Preparing is not finishing. Re-running is safe for the
-    # draws already made, because write_control_library rewrites the SDF only when its
-    # bytes change, so the library hash the unit keys embed does not move.
-    if (data.get("counts") or {}).get("prepared_only"):
+    # Preparing is not finishing: without this the re-run the prepared-only pass asks for
+    # short-circuited here and returned its counts, so on a GPU-less host
+    # inputs/positive_control.json was never written even with every draw complete on disk.
+    # Re-running is safe for those draws, because write_control_library rewrites the SDF
+    # only when its bytes change, so the library hash the unit keys embed does not move.
+    if _prepared_only(layout):
         return False
     fp = fingerprint(layout, args)
     return bool(fp) and data.get("fingerprint") == fp
