@@ -598,8 +598,17 @@ def add_engine_options(parser) -> None:
     parser.add_argument("--search-mode", default=unidock.DEFAULT_SEARCH_MODE,
                         choices=unidock.SEARCH_MODES,
                         help=f"Uni-Dock search mode (default "
-                             f"{unidock.DEFAULT_SEARCH_MODE} = exhaustiveness 384); "
-                             f"ignored by --engine smina")
+                             f"{unidock.DEFAULT_SEARCH_MODE}); ignored by --engine smina")
+    parser.add_argument("--num-modes", type=_positive_int, default=None,
+                        help=f"poses WRITTEN per ligand. Unset (the default) leaves the "
+                             f"engine's own: {NUM_MODES} for smina, 3 for unidock_tools, "
+                             f"which is what every recorded draw used. This is output, not "
+                             f"search -- the run has already visited what it visits, and "
+                             f"this decides how much of the funnel reaches disk, which is "
+                             f"the only way to tell a pose the search never found from one "
+                             f"it found and ranked below the cut. It is part of the unit "
+                             f"key only when set, so adding it does not supersede the "
+                             f"recorded draws")
     parser.add_argument("--batch-size", type=_positive_int,
                         default=unidock.DEFAULT_BATCH_SIZE,
                         help=f"Uni-Dock ligands per GPU batch (default "
@@ -626,17 +635,36 @@ def engine_name(args) -> str:
     return str(getattr(args, "engine", None) or DEFAULT_ENGINE)
 
 
+def num_modes(args) -> int | None:
+    """Poses to WRITE per ligand, or None for the engine's own default.
+
+    None is not "12": the two engines differ (smina 12 here, unidock_tools 3 of its own)
+    and the recorded draws were made without the flag, so None has to mean "do not pass
+    it" rather than any number."""
+    v = getattr(args, "num_modes", None)
+    return int(v) if v else None
+
+
 def engine_settings(args) -> dict:
     """The engine's own search settings -- part of what a draw IS, so part of the unit key.
 
     smina's exhaustiveness/num_modes are a CPU figure and are deliberately NOT mirrored
-    onto Uni-Dock, whose `--search_mode balance` is exhaustiveness 384."""
+    onto Uni-Dock, which takes `--search_mode` instead.
+
+    `num_modes` appears here for Uni-Dock ONLY when it was given. Adding a field to this
+    dict re-hashes every unit key ever computed, so an option that is normally unset must
+    be absent, not present-and-default: absent means the engine's own default, which is
+    what the recorded draws ran with."""
     if engine_name(args) == ENGINE_UNIDOCK:
-        return {"search_mode": str(getattr(args, "search_mode", None)
-                                   or unidock.DEFAULT_SEARCH_MODE),
-                "batch_size": int(getattr(args, "batch_size", None)
-                                  or unidock.DEFAULT_BATCH_SIZE)}
-    return {"exhaustiveness": EXHAUSTIVENESS, "num_modes": NUM_MODES}
+        out = {"search_mode": str(getattr(args, "search_mode", None)
+                                  or unidock.DEFAULT_SEARCH_MODE),
+               "batch_size": int(getattr(args, "batch_size", None)
+                                 or unidock.DEFAULT_BATCH_SIZE)}
+        n = num_modes(args)
+        if n is not None:
+            out["num_modes"] = n
+        return out
+    return {"exhaustiveness": EXHAUSTIVENESS, "num_modes": num_modes(args) or NUM_MODES}
 
 
 def calibration_tool(args) -> str:
@@ -1181,10 +1209,14 @@ def _dock_unit(job: dict) -> int:
                             sdf, log, seed=unit.seed,
                             search_mode=job["settings"]["search_mode"],
                             batch_size=job["settings"]["batch_size"],
+                            # absent from settings = the flag was never given
+                            num_modes=job["settings"].get("num_modes"),
                             timeout=job["timeout"])
     else:
         run_smina(job["receptor"], job["ligands"], job["center"], job["size"], sdf, log,
-                  seed=unit.seed, cpu=job["cpu"], timeout=job["timeout"])
+                  seed=unit.seed, cpu=job["cpu"],
+                  num_modes=job["settings"].get("num_modes", NUM_MODES),
+                  timeout=job["timeout"])
     _write_provenance(Path(job["prov"]), job, sdf)
     _atomic_text(Path(job["done"]), unit.key + "\n")
     return 0

@@ -62,7 +62,14 @@ import re
 import subprocess
 from pathlib import Path
 
-DEFAULT_SEARCH_MODE = "balance"      # = exhaustiveness 384
+DEFAULT_SEARCH_MODE = "balance"
+# How many poses `unidock_pipeline` WRITES. None = do not pass the flag, which leaves its
+# own default of 3 -- what every draw in this study was made with. It is output, not
+# search: the MC run has already visited whatever it visits, and this decides how much of
+# that funnel reaches disk. Raising it costs refinement of the extra poses, not more
+# searching, and it is the only way to tell a pose the search never found from one it
+# found and ranked 5th. `energy_range` (3 kcal/mol) still truncates independently of it.
+DEFAULT_NUM_MODES = None
 # Ligands per GPU batch. NOT the unidock_tools default, which is 18000 (its argparse
 # default); 1200 is the figure its own README uses in the ligandprep example. Kept because
 # this study's unit is 1,960 ligands: 18000 would make every unit a single batch whose peak
@@ -415,7 +422,7 @@ def split_library(titled_sdf, dest, library_sha: str) -> Path:
 # --- running one unit ----------------------------------------------------------------------
 
 def pipeline_cmd(receptor, index, savedir, center, size, seed: int, search_mode: str,
-                 batch_size: int) -> list[str]:
+                 batch_size: int, num_modes: int | None = DEFAULT_NUM_MODES) -> list[str]:
     """The whole `unidock_tools` argv, in one place: it is the only thing in this module
     that depends on the real CLI's spelling."""
     cmd = [tools_bin(), "unidock_pipeline", "--receptor", str(receptor),
@@ -426,6 +433,9 @@ def pipeline_cmd(receptor, index, savedir, center, size, seed: int, search_mode:
         cmd += [f"--size_{axis}", repr(float(s))]
     cmd += ["--search_mode", str(search_mode), "--seed", str(int(seed)),
             "--batch_size", str(int(batch_size))]
+    # Left off entirely when unset, so the recorded draws' argv is reproduced exactly.
+    if num_modes is not None:
+        cmd += ["--num_modes", str(int(num_modes))]
     return cmd
 
 
@@ -514,6 +524,7 @@ def _blamed_ligand(text: str, entries: list[str]) -> tuple[str, str] | None:
 def run_unidock(receptor, index, center, size, out_sdf, log, seed: int,
                 search_mode: str = DEFAULT_SEARCH_MODE,
                 batch_size: int = DEFAULT_BATCH_SIZE,
+                num_modes: int | None = DEFAULT_NUM_MODES,
                 timeout: float | None = None) -> None:
     """Dock the indexed ligands into the box and write ONE multi-record SDF.
 
@@ -547,7 +558,7 @@ def run_unidock(receptor, index, center, size, out_sdf, log, seed: int,
             savedir = work / f"poses{len(crashed)}"
             savedir.mkdir(parents=True, exist_ok=True)
             cmd = pipeline_cmd(receptor, attempt_index, savedir, center, size, seed,
-                               search_mode, batch_size)
+                               search_mode, batch_size, num_modes)
             try:
                 p = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
                                    timeout=timeout)
@@ -583,6 +594,7 @@ def run_unidock(receptor, index, center, size, out_sdf, log, seed: int,
             raise UniDockError("unidock_tools produced no usable record "
                                f"({len(dropped)} ligand(s) filtered)")
         _atomic_text(log, f"{text}\n--- polyphar: GPU {model}, search_mode {search_mode}, "
+                          f"num_modes {num_modes if num_modes is not None else 'engine default'}, "
                           f"batch_size {batch_size}, seed {seed} ---\n"
                           f"--- polyphar: {len(dropped)} ligand(s) filtered ---\n"
                           + "".join(f"  dropped {i}: {r}\n" for i, r in dropped))

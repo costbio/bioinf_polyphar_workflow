@@ -1879,6 +1879,38 @@ def test_the_box_padding_is_part_of_a_draws_identity():
     assert key(base) != key(padded), "changing the box must supersede recorded draws"
 
 
+def test_num_modes_is_absent_from_a_unidock_key_until_it_is_asked_for():
+    """Poses WRITTEN is part of what a draw contains, so it belongs in the key once set --
+    and must be absent until then, or defining the option re-keys every recorded draw.
+
+    None cannot mean "12": smina's 12 and unidock_tools' own 3 are different numbers, and
+    the recorded draws passed no flag at all. So the setting is omitted, not defaulted."""
+    base = _args(); base.engine = dock.ENGINE_UNIDOCK; base.num_modes = None
+    asked = _args(); asked.engine = dock.ENGINE_UNIDOCK; asked.num_modes = 20
+
+    assert "num_modes" not in dock.engine_settings(base), (
+        "an unset --num-modes must not appear in the key at all")
+    assert dock.engine_settings(asked)["num_modes"] == 20
+
+    key = lambda a: dock._unit_key("r", "p", "l", 0, 42, dock._options(a, "e"))
+    assert key(base) != key(asked), "writing a different funnel is a different draw"
+    assert dock.num_modes(base) is None and dock.num_modes(asked) == 20
+
+
+def test_an_unset_num_modes_leaves_the_engines_own_argv_untouched():
+    """The flag is left OFF the command line, not passed with a default: the recorded
+    draws' argv has no --num_modes, and reproducing them means not adding one."""
+    from polyphar.stages import dock_unidock as ud
+
+    plain = ud.pipeline_cmd("r.pdbqt", "idx.txt", "out", (1, 2, 3), (10, 10, 10),
+                            42, "balance", 1200)
+    assert "--num_modes" not in plain
+
+    asked = ud.pipeline_cmd("r.pdbqt", "idx.txt", "out", (1, 2, 3), (10, 10, 10),
+                            42, "balance", 1200, 20)
+    assert asked[asked.index("--num_modes") + 1] == "20"
+
+
 def test_defining_the_padding_option_did_not_re_key_every_recorded_draw():
     """At the default, the key must be the one computed before --box-padding existed.
 

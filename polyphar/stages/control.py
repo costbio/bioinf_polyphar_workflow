@@ -829,6 +829,11 @@ def dock_args(args):
         search_mode=getattr(args, "search_mode", None),
         batch_size=getattr(args, "batch_size", None),
         box_padding=dock.box_padding(args),
+        # None = the engine's own default, which is what the recorded control draws used.
+        # Raising it does not change the search, only how much of its funnel is written --
+        # the one way to tell a pose the search never found from one it ranked below the
+        # cut, which rank-1 RMSD alone cannot distinguish.
+        num_modes=dock.num_modes(args),
         poses=dock.POSES_FIRST,
     )
 
