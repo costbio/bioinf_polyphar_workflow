@@ -104,6 +104,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+from polyphar import ccd
 from polyphar.common import RunLayout, WorkUnits, append_failure, sha256_file, write_manifest
 from polyphar.stages import dock
 
@@ -113,6 +114,9 @@ DOCKING_DIRNAME = "docking"
 # Inside <run>/inputs so `dock._raw_library_path` never tries to copy it anywhere (and so
 # the ligand set that produced the control sits beside the positive set that `stats` reads).
 LIBRARY = "inputs/control_cocrystal_ligands.sdf"
+# One CCD entry per chemical component, kept with the run: a panel uses few components, and
+# a cached entry makes the library build reproducible and offline after the first run.
+CCD_CACHE = "inputs/ccd"
 POSITIVE_CONTROL = "positive_control.json"
 
 
@@ -648,18 +652,126 @@ def ligand_record(pdb_lines, ligand_id: str, name: str) -> str:
     return out
 
 
-def write_control_library(labels, path: Path) -> list:
+def _atom_name(line) -> str:
+    return line[12:16].strip()
+
+
+def _altloc_ok(line) -> bool:
+    """Keep one conformer of a disordered ligand: the blank altloc, else 'A'."""
+    a = line[16:17]
+    return a in (" ", "", "A")
+
+
+def ligand_record_ccd(pdb_lines, ligand_id: str, name: str, comp) -> str:
+    """One SDF record built from the DEPOSITED coordinates and the CCD's chemistry.
+
+    The coordinates are the crystallographer's; the bond orders and formal charges are the
+    chemical component's, matched by ATOM NAME, which is the same identifier in both. So
+    nothing about the molecule is inferred from geometry -- which is where
+    `ligand_record`'s Open Babel path goes wrong (see polyphar.ccd).
+
+    Raises when the deposited block and the component do not correspond: unknown atom
+    names, an element that disagrees, or a skeleton that falls into pieces because atoms
+    are missing from the model. The caller falls back and records why -- a WRONG record
+    that parses is worse than a missing one, because it docks and scores."""
+    heavy = [l for l in pdb_lines if _is_heavy(l) and _altloc_ok(l)]
+    atoms, seen = [], set()
+    unknown, mismatched = [], []
+    for line in heavy:
+        aid = _atom_name(line)
+        if aid in seen:                 # a repeated name is a second conformer: keep one
+            continue
+        xyz = _xyz(line)
+        if xyz is None:
+            continue
+        spec = comp.atoms.get(aid)
+        if spec is None:
+            unknown.append(aid)
+            continue
+        el, charge = spec
+        if _element(line) != el:
+            mismatched.append(f"{aid} ({_element(line)} vs CCD {el})")
+            continue
+        seen.add(aid)
+        atoms.append((aid, xyz, el, charge))
+    if unknown:
+        raise ValueError(f"{ligand_id}: {len(unknown)} atom name(s) are not in CCD "
+                         f"{comp.resname}: {','.join(sorted(unknown)[:6])}")
+    if mismatched:
+        raise ValueError(f"{ligand_id}: element disagrees with CCD {comp.resname} for "
+                         f"{'; '.join(mismatched[:6])}")
+    if not atoms:
+        raise ValueError(f"{ligand_id}: no heavy atom of CCD {comp.resname} is modelled")
+    index = {aid: i + 1 for i, (aid, _x, _e, _c) in enumerate(atoms)}
+    bonds = [(index[a], index[b], o) for a, b, o in comp.bonds
+             if a in index and b in index]
+    # A ligand modelled with atoms missing can lose the bonds that held it together, and a
+    # fragmented record docks as unconnected pieces. That is not a record to hand an engine.
+    adj: dict = {i: set() for i in index.values()}
+    for a, b, _o in bonds:
+        adj[a].add(b)
+        adj[b].add(a)
+    stack, reached = [1], {1}
+    while stack:
+        for nxt in adj[stack.pop()]:
+            if nxt not in reached:
+                reached.add(nxt)
+                stack.append(nxt)
+    if len(reached) != len(atoms):
+        raise ValueError(f"{ligand_id}: the modelled atoms of CCD {comp.resname} are not "
+                         f"one connected molecule -- {len(atoms) - len(reached)} of "
+                         f"{len(atoms)} are unreachable from the first")
+    out = [ligand_id, PROGRAM_LINE, "",
+           f"{len(atoms):3d}{len(bonds):3d}  0  0  0  0  0  0  0  0999 V2000"]
+    for _aid, (x, y, z), el, _charge in atoms:
+        out.append(f"{x:10.4f}{y:10.4f}{z:10.4f} {el.capitalize():<3s} 0  0  0  0  0  0  0"
+                   f"  0  0  0  0  0")
+    for a, b, o in bonds:
+        out.append(f"{a:3d}{b:3d}{o:3d}  0  0  0  0")
+    charged = [(i + 1, c) for i, (_a, _x, _e, c) in enumerate(atoms) if c]
+    for k in range(0, len(charged), 8):     # at most 8 per M  CHG line
+        chunk = charged[k:k + 8]
+        out.append("M  CHG" + f"{len(chunk):3d}"
+                   + "".join(f"{i:4d}{c:4d}" for i, c in chunk))
+    out += ["M  END", "> <ID>", ligand_id, "", "> <name>", str(name), "", dock.END, ""]
+    return "\n".join(out)
+
+
+def write_control_library(labels, path: Path, ccd_cache=None, session=None,
+                          provenance: dict | None = None) -> list:
     """Write the co-crystal SDF (atomically, only when its bytes change, so a rerun does
-    not invalidate dock's library hash). Returns [(ligand id, reason)] for the ligands Open
-    Babel could not convert."""
+    not invalidate dock's library hash). Returns [(ligand id, reason)] for the ligands that
+    could not be converted at all.
+
+    With `ccd_cache`, each record is built from the deposited coordinates plus the PDB
+    Chemical Component Dictionary's bond orders and formal charges (polyphar.ccd), and
+    falls back to Open Babel's perception only for a component the CCD cannot supply or
+    that does not correspond to what was modelled. `provenance`, when given, is filled with
+    {ligand id: "ccd" | "openbabel (...)"} so the manifest can say which ligands rest on a
+    guess. Without `ccd_cache` the behaviour is the old perception-only one."""
     records, failed = [], []
+    how = provenance if provenance is not None else {}
     for label in labels:
         lines = het_lines(label.chain_pdb, label.key)
-        try:
-            records.append(ligand_record(lines, label.ligand_id, label.resname))
-        except Exception as exc:                     # noqa: BLE001 - reported, not raised
-            failed.append((label.ligand_id, f"SDF conversion failed: "
-                                            f"{type(exc).__name__}: {exc}"))
+        record = None
+        if ccd_cache is not None:
+            # The CCD first: it is the depositor's chemistry rather than a perception of it.
+            try:
+                comp = ccd.component(label.resname, ccd_cache, session)
+                record = ligand_record_ccd(lines, label.ligand_id, label.resname, comp)
+                how[label.ligand_id] = "ccd"
+            except Exception as exc:                 # noqa: BLE001 - reported, not raised
+                how[label.ligand_id] = (f"openbabel (CCD unusable: "
+                                        f"{type(exc).__name__}: {exc})")
+        if record is None:
+            try:
+                record = ligand_record(lines, label.ligand_id, label.resname)
+                how.setdefault(label.ligand_id, "openbabel")
+            except Exception as exc:                 # noqa: BLE001 - reported, not raised
+                failed.append((label.ligand_id, f"SDF conversion failed: "
+                                                f"{type(exc).__name__}: {exc}"))
+                continue
+        records.append(record)
     text = "".join(records)
     path.parent.mkdir(parents=True, exist_ok=True)
     if not (path.is_file() and path.read_text(encoding="utf-8") == text):
@@ -716,6 +828,7 @@ def dock_args(args):
         engine=dock.engine_name(args),
         search_mode=getattr(args, "search_mode", None),
         batch_size=getattr(args, "batch_size", None),
+        box_padding=dock.box_padding(args),
         poses=dock.POSES_FIRST,
     )
 
@@ -846,7 +959,8 @@ def _molblock_heavy_atoms(lines) -> tuple:
     return out, ""
 
 
-def pose_rows(layout, targets, engine: str, labels=()) -> tuple:
+def pose_rows(layout, targets, engine: str, labels=(),
+              padding: float = dock.DEFAULT_BOX_PADDING) -> tuple:
     """([row] for pose_in_pocket.csv, [(item, reason)]). One row per (target, ligand): the
     best replicate-0 pose, its centroid, whether that centroid is in the cavity
     (descriptive) and, for the SELF pairs, the redocking RMSD to the deposited ligand
@@ -867,7 +981,9 @@ def pose_rows(layout, targets, engine: str, labels=()) -> tuple:
         pocket = layout.run_dir / t.pocket_rel
         lining = pocket_atoms(pocket, hetatm=True)
         try:
-            box_center, box_size = dock.pocket_box(pocket)
+            # the SAME box the engine searched: judging an edge margin against a
+            # differently sized box would be measuring the wrong space
+            box_center, box_size = dock.pocket_box(pocket, padding)
             best = best_poses(poses, field)
         except Exception as exc:                     # noqa: BLE001 - reported, not raised
             reasons.append((t.label, f"cannot read replicate-0 poses: "
@@ -1155,6 +1271,10 @@ def fingerprint(layout, args) -> str | None:
         "label": [CONTACT, MIN_FRAC, MIN_HEAVY, MAX_HEAVY, sorted(SKIP)],
         "pose": [SHELL_RADIUS, MIN_LINING_ATOMS, MAX_ASYMMETRY, EDGE_MARGIN],
         "readouts": [REDOCK_RMSD_MAX, TOP_DECILE],
+        # where the ligands' CHEMISTRY came from. The library sha256 above already moves
+        # when the records change, but the source is recorded in its own right so a run
+        # that fell back to perception for every ligand is never mistaken for a CCD run.
+        "chemistry": "perceived" if bool(getattr(args, "no_ccd", False)) else "ccd",
     }, sort_keys=True)
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -1243,6 +1363,13 @@ def add_arguments(parser) -> None:
                         help=f"independent draws per target for the CONTROL docking "
                              f"(default {DEFAULT_REPLICATES}); the control asks whether a "
                              f"score means anything, not how much it jitters")
+    parser.add_argument("--no-ccd", action="store_true",
+                        help="build the co-crystal records with Open Babel's bond "
+                             "perception alone, as before the CCD was used. The default "
+                             "takes bond orders and formal charges from the PDB Chemical "
+                             "Component Dictionary and uses perception only as a fallback; "
+                             "perception produced chemically impossible records (a neutral "
+                             "four-valent N) that the engine refused outright")
     parser.add_argument("--positive-control-out", type=out_path,
                         default=INPUTS_POSITIVE_CONTROL,
                         help=f"where to install the result for `polyphar stats`, relative "
@@ -1302,7 +1429,18 @@ def run(layout, args, progress) -> dict:
             counts["failed"] += 1
             _write_labels(d, labels, unlabelled, {})
             return _finish(layout, args, d, counts, rows, None)
-        bad = write_control_library(labels, lib)
+        chem: dict = {}
+        bad = write_control_library(
+            labels, lib, provenance=chem,
+            ccd_cache=None if getattr(args, "no_ccd", False)
+            else layout.run_dir / CCD_CACHE)
+        counts["ligands_from_ccd"] = sum(1 for v in chem.values() if v == "ccd")
+        counts["ligands_from_perception"] = sum(1 for v in chem.values() if v != "ccd")
+        # a ligand whose chemistry was GUESSED is not a failure, but it is the known cause
+        # of a wrong record that still docks, so it is named where failures are read
+        for lid, why in sorted(chem.items()):
+            if why != "ccd":
+                rows.append((lid, f"chemistry perceived from geometry, not the CCD: {why}"))
         rows.extend(bad)
         counts["failed"] += len(bad)
         dropped = dict(bad)
@@ -1360,7 +1498,8 @@ def run(layout, args, progress) -> dict:
         rank_rows, rank_reasons = self_ranks(labels, scores)
         rows.extend(rank_reasons)
         _write_csv(d / "self_rank.csv", SELF_RANK_COLUMNS, rank_rows)
-        poses, pose_reasons = pose_rows(layout, targets, dargs.engine, labels)
+        poses, pose_reasons = pose_rows(layout, targets, dargs.engine, labels,
+                                        padding=dock.box_padding(dargs))
         rows.extend(pose_reasons)
         _write_csv(d / "pose_in_pocket.csv", POSE_COLUMNS, poses)
         lib_rows, lib_reasons = library_rows(layout, labels, scores)

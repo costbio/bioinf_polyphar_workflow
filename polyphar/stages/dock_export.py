@@ -86,7 +86,10 @@ def run(layout, args, progress) -> dict:
     rows: list[tuple[str, str]] = list(plan.missing)
     # the same count units() announced, taken before the work that satisfies it
     todo = sum(1 for t in plan.usable if not dock.receptor_is_prepared(layout, t))
-    prepared = dock.prepare_receptors(layout, plan, rows)
+    # the SAME box the planning host would search: the bundle carries these boxes to the
+    # GPU, so a padding that applied here and not there would have the worker dock into a
+    # different search space than the run folder's own `dock` would.
+    prepared = dock.prepare_receptors(layout, plan, rows, dock.box_padding(args))
     ligands_sdf = dock.titled_library(layout, lib, plan)
     dest = _bundle_dir(layout, args)
     dest.mkdir(parents=True, exist_ok=True)

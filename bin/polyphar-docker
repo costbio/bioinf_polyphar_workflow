@@ -161,7 +161,7 @@ library=""
 # fail -- `dock --replicates 5` on a GPU-less host quietly drew 3 and reported success.
 # tests/test_dock_defaults.py reads this list back out and checks it against the CLI's own
 # parser, so a new dock option cannot silently stop reaching the GPU host.
-dock_opts="--seed --threads-per-job --unit-timeout --search-mode --batch-size --replicates --poses"
+dock_opts="--seed --threads-per-job --unit-timeout --search-mode --batch-size --replicates --poses --box-padding"
 dock_pass=()
 prev=""
 for a in "$@"; do

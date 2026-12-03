@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from polyphar.common import RunLayout
+from polyphar import ccd
 from polyphar.stages import control, stats
 
 FIX = Path(__file__).parent / "fixtures"
@@ -1037,6 +1038,92 @@ def test_a_host_with_no_engine_prepares_the_library_and_stops(run_folder, monkey
 
     # and it left no stale PASS behind for stats to read
     assert not (layout.run_dir / control.INPUTS_POSITIVE_CONTROL).exists()
+
+
+CCD_CIF = """data_XYZ
+#
+loop_
+_chem_comp_atom.comp_id
+_chem_comp_atom.atom_id
+_chem_comp_atom.type_symbol
+_chem_comp_atom.charge
+XYZ "N1'" N 1
+XYZ C1    C 0
+XYZ O1    O -1
+XYZ H1    H 0
+#
+loop_
+_chem_comp_bond.comp_id
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+XYZ "N1'" C1 SING
+XYZ C1    O1 DOUB
+XYZ "N1'" H1 SING
+#
+"""
+
+
+def _ccd_het(name, element, x, resname="XYZ"):
+    """One HETATM line for the CCD tests (the module's own `_het` is a different helper)."""
+    return (f"HETATM    1 {name:<4s}{resname:>4s} A 401    "
+            f"{x:8.3f}{0.0:8.3f}{0.0:8.3f}  1.00  0.00          {element:>2s}")
+
+
+def test_the_ccd_supplies_bond_orders_and_formal_charges_perception_guesses():
+    """The whole point: a four-valent N is legal only because the CCD says it is charged.
+
+    Perception from geometry emitted it NEUTRAL, which RDKit refuses outright ("Explicit
+    valence for atom # 0 N, 4") and Uni-Dock logs as "invalid mol" -- 7 of net1's 33
+    co-crystal ligands were lost that way, with no record in the control at all."""
+    comp = ccd.parse(CCD_CIF, "XYZ")
+    assert comp.atoms == {"N1'": ("N", 1), "C1": ("C", 0), "O1": ("O", -1)}  # H dropped
+    assert ("C1", "O1", 2) in comp.bonds                 # DOUB -> order 2
+    assert all(len(b) == 3 for b in comp.bonds)
+    assert not any("H1" in (a, b) for a, b, _o in comp.bonds)   # no bond to a hydrogen
+
+    lines = [_ccd_het("N1'", "N", 0.0), _ccd_het("C1", "C", 1.5), _ccd_het("O1", "O", 3.0)]
+    rec = control.ligand_record_ccd(lines, "LIG1", "XYZ", comp)
+    assert rec.splitlines()[0] == "LIG1"
+    assert "  3  2  0  0" in rec                          # 3 atoms, 2 bonds
+    chg = [l for l in rec.splitlines() if l.startswith("M  CHG")]
+    assert len(chg) == 1, chg
+    # atom 1 at +1 and atom 3 at -1, and the neutral carbon absent from the block
+    assert chg[0].split()[2:] == ["2", "1", "1", "3", "-1"]
+    assert rec.rstrip().endswith("$$$$")
+
+
+def test_a_record_that_does_not_match_the_ccd_is_refused_not_guessed():
+    """A wrong record that parses is worse than a missing one: it docks and it scores."""
+    comp = ccd.parse(CCD_CIF, "XYZ")
+    with pytest.raises(ValueError, match="not in CCD"):
+        control.ligand_record_ccd([_ccd_het("ZZ9", "C", 0.0)], "L", "XYZ", comp)
+    with pytest.raises(ValueError, match="element disagrees"):
+        control.ligand_record_ccd([_ccd_het("C1", "N", 0.0)], "L", "XYZ", comp)
+    # O1 is bonded only to C1, so without C1 the modelled atoms are two separate pieces
+    with pytest.raises(ValueError, match="not one connected molecule"):
+        control.ligand_record_ccd([_ccd_het("N1'", "N", 0.0), _ccd_het("O1", "O", 3.0)],
+                                  "L", "XYZ", comp)
+
+
+@pytest.mark.openbabel
+def test_the_library_falls_back_to_perception_and_says_so(run_folder, monkeypatch, tmp_path):
+    """A component the CCD cannot supply must still produce a control, and must be NAMED:
+    those are precisely the ligands whose chemistry is a guess."""
+    from polyphar.stages import dock
+
+    layout = run_folder
+    labels, _ = control.label_targets(layout, dock.read_targets(layout))
+    assert labels
+    monkeypatch.setattr(ccd, "component",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline")))
+    prov: dict = {}
+    bad = control.write_control_library(labels, tmp_path / "lib.sdf",
+                                        ccd_cache=tmp_path / "ccd", provenance=prov)
+    assert bad == []
+    assert prov and all(v.startswith("openbabel (CCD unusable") for v in prov.values())
+    assert "offline" in next(iter(prov.values()))
+    assert (tmp_path / "lib.sdf").is_file()
 
 
 @pytest.mark.openbabel

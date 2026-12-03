@@ -42,10 +42,10 @@ STAGE = "dock-merge"
 # is not part of what one draw is (it is not in the unit key either), so a 3-replicate
 # bundle merging into a 5-replicate run is legitimate and only warned about.
 KEY_OPTIONS = ("base_seed", "exhaustiveness", "num_modes", "ligand_addH", "engine_name",
-               "search_mode", "batch_size")
+               "search_mode", "batch_size", "box_padding")
 FLAG_FOR = {"base_seed": "--seed", "replicates": "--replicates",
             "engine_name": "--engine", "search_mode": "--search-mode",
-            "batch_size": "--batch-size"}
+            "batch_size": "--batch-size", "box_padding": "--box-padding"}
 
 
 def _warn_gpu_span(layout, progress, plan) -> list[str]:

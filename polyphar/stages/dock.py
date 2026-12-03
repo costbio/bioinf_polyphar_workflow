@@ -339,12 +339,38 @@ def receptor_to_pdbqt(pdb, pdbqt) -> None:
     _atomic_text(pdbqt, "\n".join(lines) + "\n")
 
 
-def pocket_box(pocket_pdb) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """(centre, size) of the pocket's ATOM/HETATM coordinates, unpadded."""
+DEFAULT_BOX_PADDING = 0.0
+
+
+def box_padding(args) -> float:
+    return float(getattr(args, "box_padding", None) or DEFAULT_BOX_PADDING)
+
+
+def pocket_box(pocket_pdb, padding: float = DEFAULT_BOX_PADDING):
+    """(centre, size) of the pocket's ATOM/HETATM coordinates, grown by `padding` per side.
+
+    The legacy box is the pocket's bare atom extent, which is what the 2023 script used.
+    That is a search space the size of the DETECTED pocket, and an engine may not put an
+    atom outside it -- so a ligand the pocket-finder under-covers cannot be placed as it
+    was crystallised. On net1's control, 10 of 33 deposited co-crystal ligands have atoms
+    outside their box (overhang up to 5.5 A, median 1.9 A among those), and not one of them
+    redocks successfully: the question was unanswerable, not answered badly.
+
+    Padding is NOT free -- the median box's shortest side is 19.5 A, so 5 A per side is
+    about 3.5x the volume at unchanged exhaustiveness, i.e. sparser sampling. The default
+    is therefore 0.0, which reproduces the recorded runs exactly; `box_padding` is in the
+    unit key and the stage fingerprint, so changing it supersedes recorded draws rather
+    than silently mixing two search spaces."""
     xyz = geometry.read_atoms(pocket_pdb)
     if not xyz:
         raise ValueError(f"{pocket_pdb}: no atoms")
-    return geometry.bounding_box(xyz)
+    centre, size = geometry.bounding_box(xyz)
+    pad = float(padding or 0.0)
+    if pad < 0:
+        raise ValueError(f"box padding must not be negative, got {pad}")
+    if not pad:
+        return centre, size
+    return centre, tuple(d + 2 * pad for d in size)
 
 
 # --- smina ---------------------------------------------------------------------------
@@ -557,6 +583,13 @@ def add_engine_options(parser) -> None:
     parser.add_argument("--unit-timeout", type=_positive_int, default=DEFAULT_UNIT_TIMEOUT,
                         help=f"seconds before one unit's engine call is killed and the unit "
                              f"failed (default {DEFAULT_UNIT_TIMEOUT})")
+    parser.add_argument("--box-padding", type=float, default=DEFAULT_BOX_PADDING,
+                        help=f"angstroms added to EACH SIDE of the pocket's atom extent to "
+                             f"make the search box (default {DEFAULT_BOX_PADDING:g}, the "
+                             f"2023 box). It is part of the unit key, so changing it "
+                             f"supersedes recorded draws instead of mixing two search "
+                             f"spaces, and it multiplies the search volume at unchanged "
+                             f"exhaustiveness")
     parser.add_argument("--engine", choices=ENGINES, default=DEFAULT_ENGINE,
                         help=f"docking engine (default {DEFAULT_ENGINE}); 'unidock' is "
                              f"Uni-Dock >= 1.2.0 on a CUDA GPU through unidock_tools, "
@@ -1017,7 +1050,18 @@ def _unit_key(src_key: str, pocket_sha: str, library_sha: str, replicate: int, s
                             # how MANY draws the run wants is not part of what ONE draw is:
                             # raising --replicates must add units, never invalidate the
                             # recorded ones (it is still in the stage fingerprint).
-                            **{k: v for k, v in opts.items() if k != "replicates"}}))
+                            #
+                            # `box_padding` is left out when it is the legacy 0.0 box, and
+                            # ONLY then. Adding an option to `_options` adds a field to
+                            # this dict, which re-hashes every key ever computed -- so
+                            # merely DEFINING --box-padding would have marked every
+                            # recorded draw, on every run folder, as not drawn. Absent
+                            # means "the pocket's bare atom extent", which is exactly what
+                            # those runs searched. A non-zero padding is a different search
+                            # space and does belong in the key.
+                            **{k: v for k, v in opts.items()
+                               if k != "replicates"
+                               and not (k == "box_padding" and not v)}}))
 
 
 def _options(args, engine: str) -> dict:
@@ -1029,6 +1073,9 @@ def _options(args, engine: str) -> dict:
     return {"base_seed": int(getattr(args, "seed", DEFAULT_SEED)),
             "replicates": int(getattr(args, "replicates", DEFAULT_REPLICATES)),
             "ligand_addH": LIGAND_ADDH, "engine": engine,
+            # the search SPACE is part of what a draw is, as much as the search settings:
+            # the same ligand in the same pocket with a different box is a different draw.
+            "box_padding": box_padding(args),
             "engine_name": engine_name(args), **engine_settings(args)}
 
 
@@ -1720,14 +1767,20 @@ def titled_library(layout, lib: Path, plan: _Plan) -> Path:
     return out
 
 
-def prepare_receptors(layout, plan: _Plan, rows: list) -> dict:
+def prepare_receptors(layout, plan: _Plan, rows: list,
+                      padding: float = DEFAULT_BOX_PADDING) -> dict:
     """{label: (receptor pdbqt, box centre, box size)} for every usable target; failures
-    are appended to `rows` as (label, reason)."""
+    are appended to `rows` as (label, reason).
+
+    `padding` is passed in rather than read from an `args` here: this function has no
+    namespace, and reaching for one inside the per-target `try` turns a NameError into
+    "this target would not prepare" for every target in the panel, which is a silent and
+    very convincing way to dock nothing at all."""
     out: dict[str, tuple[Path, tuple, tuple]] = {}
     for t in plan.usable:
         try:
             pdbqt = _prepare_receptor(layout, t)
-            center, size = pocket_box(t.pocket)
+            center, size = pocket_box(t.pocket, padding)
             # Before any docking: a box the receptor does not occupy means the pocket and
             # the receptor are different structures, and every ligand would be scored in
             # vacuum. Refuse the target rather than produce a plausible-looking result.
@@ -1819,7 +1872,8 @@ def run(layout, args, progress, execute: bool = True, discard_baseline: int | No
     library = read_library(lib)
     rows: list[tuple[str, str]] = list(plan.missing)
 
-    prepared = prepare_receptors(layout, plan, rows)   # receptors and boxes, in the parent
+    prepared = prepare_receptors(layout, plan, rows,   # receptors and boxes, in the parent
+                                 box_padding(args))
     ligands_sdf = titled_library(layout, lib, plan)
 
     tpj = int(getattr(args, "threads_per_job", DEFAULT_TPJ))

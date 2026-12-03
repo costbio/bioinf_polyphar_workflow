@@ -116,7 +116,9 @@ def radius_of_gyration(xyz) -> float:
 
 
 def bounding_box(xyz):
-    """(centre, size) of the unpadded bounding box — the same box `dock.pocket_box` uses."""
+    """(centre, size) of the unpadded bounding box — the pocket's own extent, which is
+    what `dock.pocket_box` starts from before `--box-padding` is applied. The annotation
+    describes the POCKET, so it is deliberately padding-independent."""
     lo = [min(p[k] for p in xyz) for k in range(3)]
     hi = [max(p[k] for p in xyz) for k in range(3)]
     return ([(hi[k] + lo[k]) / 2 for k in range(3)], [hi[k] - lo[k] for k in range(3)])

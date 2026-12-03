@@ -1842,6 +1842,57 @@ def test_a_parse_reject_does_not_count_against_the_broken_record_cap(run_folder,
     assert counts["excluded_ligands"] == 6        # three ligands at each of two targets
 
 
+def test_box_padding_grows_the_box_and_zero_reproduces_the_legacy_one(tmp_path):
+    """The box is the pocket extent; padding grows it per SIDE and never moves the centre.
+
+    Zero must be byte-identical to the 2023 box, because every recorded draw in the study
+    was made in it and the default must not quietly re-define them."""
+    pocket = tmp_path / "p.pdb"
+    pocket.write_text(
+        "ATOM      1  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C\n"
+        "ATOM      2  C   ALA A   2      10.000   4.000   2.000  1.00  0.00           C\n")
+    c0, s0 = dock.pocket_box(pocket)
+    assert s0 == (10.0, 4.0, 2.0)
+    assert dock.pocket_box(pocket, 0.0) == (c0, s0)          # the legacy box, exactly
+
+    c5, s5 = dock.pocket_box(pocket, 5.0)
+    assert c5 == c0, "padding must not move the box centre"
+    assert s5 == (20.0, 14.0, 12.0)                          # 5 A on EACH side
+    with pytest.raises(ValueError):
+        dock.pocket_box(pocket, -1.0)
+
+
+def test_the_box_padding_is_part_of_a_draws_identity():
+    """A different search SPACE makes a different draw, so it belongs in the unit key.
+
+    Without this the padding could be changed in code while every recorded unit kept its
+    key: resume would call them all done and the run would silently hold results from two
+    different search spaces. The box is computed from the pocket FILE at dock time, so the
+    pocket sha256 in the key does not cover it."""
+    base = _args()
+    padded = _args()
+    padded.box_padding = 5.0
+    assert dock._options(base, "e")["box_padding"] == 0.0
+    assert dock._options(padded, "e")["box_padding"] == 5.0
+
+    key = lambda a: dock._unit_key("r", "psha", "lsha", 0, 42, dock._options(a, "e"))
+    assert key(base) != key(padded), "changing the box must supersede recorded draws"
+
+
+def test_defining_the_padding_option_did_not_re_key_every_recorded_draw():
+    """At the default, the key must be the one computed before --box-padding existed.
+
+    `_unit_key` hashes the whole options dict, so merely ADDING a field to `_options`
+    changes every key -- and every draw already on disk, in every run folder, would be
+    re-planned as not drawn. The legacy box is the absent one, so the default omits it."""
+    opts = dock._options(_args(), "e")
+    assert opts["box_padding"] == 0.0, "the default must still be the 2023 box"
+    legacy = {k: v for k, v in opts.items() if k != "box_padding"}
+    assert (dock._unit_key("r", "psha", "lsha", 0, 42, opts)
+            == dock._unit_key("r", "psha", "lsha", 0, 42, legacy)), (
+        "a default-padding run must reproduce the keys of the runs already on disk")
+
+
 def test_the_merge_counts_the_ligands_it_excluded(run_folder, monkeypatch):
     """Exclusions are a (small) loss of screen coverage; a run that made them says so in
     its manifest rather than leaving it to be noticed in a per-target file."""
