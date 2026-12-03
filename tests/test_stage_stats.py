@@ -1465,3 +1465,20 @@ def test_the_manifest_records_the_amendment_and_its_constants(tmp_path):
     assert versions["hit_percentile"] == stats.HIT_PERCENTILE
     assert versions["min_hits"] == stats.MIN_HITS
     assert versions["statistic_version"] == 3
+
+
+def test_the_per_ligand_table_carries_the_count_arms_own_number(tmp_path):
+    """A p-value over a quantity nobody can look at is not a reportable result. `n_hits`
+    and the indicator must be in the per-ligand table, and must agree with each other and
+    with the constants."""
+    run, _ = _run_folder(tmp_path)
+    _positive_set(run)
+    stats.run(RunLayout(run), _args(run), _Progress())
+    rows = _rows(run / "08_stats" / "m_statistic_net1.csv")
+    assert rows and {"n_hits", "multi_target"} <= set(rows[0])
+    for r in rows:
+        if r["multi_target"] == "":
+            continue
+        assert int(r["multi_target"]) == int(int(r["n_hits"]) >= stats.MIN_HITS)
+        assert 0 <= int(r["n_hits"]) <= int(r["n_proteins"] or 0)
+    assert any(int(r["n_hits"]) > 0 for r in rows), "no ligand reached the top 5 % anywhere"

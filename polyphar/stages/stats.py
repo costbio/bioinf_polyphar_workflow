@@ -128,7 +128,9 @@ Inputs
 
 Outputs in 08_stats/
     strata.json      bin edges + bin sizes, written before any outcome is read
-    m_statistic_<panel>.csv   per ligand: M, M per replicate, size, stratum, membership
+    m_statistic_<panel>.csv   per ligand: M, M per replicate, n_hits and the
+                              multi-target indicator (amendment 1), size, stratum,
+                              membership
     results.csv      one row per arm (the test)
     balance.csv      per arm and stratum: the positives' size against their controls'
     per_drug.csv     exploratory per-drug elevation, BH FDR
@@ -311,6 +313,7 @@ SURFACE_COLUMNS = ["panel", "drug_set", "score_threshold", "min_targets",
 M_COLUMNS = ["ID", "name", "heavy_atoms", "rotatable_bonds", "stratum", "ha_bin", "rb_bin",
              "stratum_fine",
              "n_proteins", "n_targets", "coverage", "target_coverage", "usable", "M",
+             "n_hits", "multi_target",
              "sets", "subgroups"]
 
 POSITIVE_SET_MISSING = (
@@ -1634,7 +1637,7 @@ def build_strata(library, args) -> dict:
             "n_library": len(library)}
 
 
-def _m_table(panel, library, strata, min_coverage, m_raw, m_reps, sets) -> list:
+def _m_table(panel, library, strata, min_coverage, m_raw, m_reps, sets, n_hits=None, t_raw=None) -> list:
     """One row per library ligand: its M, its M per replicate, its size and its stratum.
 
     `m_raw` is {ID: (M, n_proteins, n_targets)} over every scored ligand; `m_reps` is
@@ -1660,6 +1663,10 @@ def _m_table(panel, library, strata, min_coverage, m_raw, m_reps, sets) -> list:
             "usable": bool(got) and got[1] >= min_coverage * panel.n_proteins
             and got[2] >= min_coverage * panel.n_targets,
             "M": _num(got[0]) if got else "",
+            # amendment 1's own per-drug quantity. Without these two columns the tail arm
+            # reports a p-value over a number nobody can look at.
+            "n_hits": (n_hits or {}).get(lid, 0),
+            "multi_target": int((t_raw or {}).get(lid, (0.0,))[0]) if t_raw else "",
             "sets": ";".join(member), "subgroups": ";".join(sub)}
         for i in sorted(m_reps):
             row[f"M_r{i}"] = _num(m_reps[i].get(lid, ""))
@@ -1802,11 +1809,13 @@ def run(layout, args, progress) -> dict:
             rp = percentile_matrix(by_label)
             t_reps[i] = _usable_m(panel, multi_target(rp, panel.protein_of),
                                   min_coverage, in_library)
+        panel_hits = hit_count(pct, panel.protein_of)
         per_panel[panel.name] = (panel, m_raw, m_pooled, m_reps, t_pooled, t_reps,
-                                 hit_count(pct, panel.protein_of))
+                                 panel_hits)
         _write_csv(d / f"m_statistic_{_safe(panel.name)}.csv",
                    M_COLUMNS + [f"M_r{i}" for i in sorted(m_reps)],
-                   _m_table(panel, library, strata, min_coverage, m_raw, m_reps, sets))
+                   _m_table(panel, library, strata, min_coverage, m_raw, m_reps, sets,
+                            n_hits=panel_hits, t_raw=t_raw))
 
     primary = panels[0]
     # positives that resolved to a dockable record but did not clear the coverage rule.
