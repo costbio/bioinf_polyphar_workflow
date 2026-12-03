@@ -289,6 +289,82 @@ A panel with no labelled pocket writes no JSON at all, and a rerun that can no l
 one deletes the stale file: `stats` must say "unknown: not run" rather than read a pass that
 is no longer true.
 
+### What the control actually yielded (run of 2026-12-03)
+
+The label rate came in at roughly **half** the 13.5% the section above predicts, and it is
+not uniform across the two diseases. Labelling every panel with the criterion above gives:
+
+| subtype | panel targets | labelled ligands | rate | control |
+|---|---|---|---|---|
+| net1 (HCC) | 475 | 33 (26 usable, below) | 6.9% | run |
+| net3 (HCC) | 210 | 20 | 9.5% | run |
+| net2 (HCC) | 181 | 14 | 7.7% | run |
+| Cluster1 (AD) | 103 | 6 | 5.8% | **not run** |
+| Cluster3 (AD) | 132 | 6 | 4.5% | **not run** |
+| Cluster4 (AD) | 20 | 3 | 15.0% | **not run** |
+| Cluster2 (AD) | 102 | 2 | 2.0% | **not run** |
+
+**The Alzheimer arm has no positive control, and cannot have one from this panel.** All
+three readouts require n >= 10 (`MIN_SELF_RANK_N`, `MIN_REDOCK_N`, `MIN_LIBRARY_N`), and
+every AD subtype labels 2-6. No amount of docking changes that: the floor is checked on the
+count of labelled ligands, not on the scores, so the verdict would be `unknown` before a
+single score was computed. The control docking was therefore not run for Cluster1-4
+(decided 2026-12-03), and every AD result is reported `unknown: ... UNINTERPRETABLE`, which
+is the pre-registered behaviour for an absent control rather than a failure of the gate.
+
+The cause is the same AlphaFold fraction the caveat above names, concentrated: a predicted
+model has no co-crystal ligand to find, and the AD panels carry proportionally more of them
+than the liver panels. This is a property of what has been solved experimentally for these
+proteins, not of the method, and it should not be read as the AD targets being less
+druggable -- most such structures were solved apo.
+
+**Seven of net1's 33 ligands were excluded by a defect in our own SDF writer.**
+`write_control_library` emits a quaternary nitrogen without its formal charge, which is
+legal as `N+` and illegal as neutral N, so RDKit refuses to sanitise the record and Uni-Dock
+skips it on every target:
+
+    [WARNING] ligand .../Q9Y5W5_2YGN_A_P_1_PCF_A1179.sdf idx 0 is invalid mol
+    [ERROR]   Could not sanitize molecule ending on line 104
+    [ERROR]   Explicit valence for atom # 0 N, 4, is greater than permitted
+
+The affected records are `Q9Y5W5_2YGN_A_P_1_PCF_A1179`, `Q9Y5W5_2YGQ_A_P_1_PCF_A1275`,
+`Q96GD4_4AF3_A_P_1_1_VX6_A500`, `Q14680_5TX3_A_P_2_7MY_A1000`, `P53350_4J53_A_P_1_1J4_A403`,
+`P51955_5M53_A_P_1_7GJ_A301` and `P06493_6GU3_A_P_1_1_FB8_A301`. They fail on all targets,
+not sporadically, and size is not the cause -- the two 50-heavy-atom PCF records fail while
+48- and 44-atom records dock normally. The same writer tags records as 2D while emitting
+non-zero Z coordinates, which RDKit reports and then corrects.
+
+net1's control therefore rests on **26 ligands**, not 33. That still clears n >= 10 on all
+three readouts, so the control remains interpretable, but the self-rank and redocking
+statistics lose 21% of their sample and two of the excluded records are the only two pockets
+of Q9Y5W5. The defect was found after the control docking had begun; because
+`control.fingerprint()` hashes the library file and the docking unit keys embed
+`library_sha256`, correcting the writer would have invalidated every unit already drawn, so
+the run was completed on the reduced set by decision rather than by oversight. Any future
+run should fix the writer first and will then have the full set.
+
+**The AD panels still serve as the negative control.** `stats --control-panel` reads only
+the other panel's DOCKING results (`panel_jobs` -> `df_results` and finished replicate
+SDFs); it never reads that panel's `positive_control.json`, which is consulted for the
+primary panel alone. An AD panel is therefore a valid pre-registered negative control for a
+liver subtype even though its own positive control is uninterpretable: its docking is
+complete and passed every check (`incomplete_targets = 0` on all four), and the contrast
+arm asks only whether the same drug sets score differently on a different disease's panel.
+Without it the second primary test is not run and the contrast arm is not produced, so this
+matters (decided 2026-12-03).
+
+**Replicates and devices.** The control draws one replicate per target
+(`control.DEFAULT_REPLICATES = 1`) and reads replicate 0's poses: it asks whether a score
+means anything, not how much it jitters, so it does not need the production run's jitter
+budget. Device assignment was not uniform. Colab's L4 pool was unavailable for part of the
+run, so net1's control was drawn 130 units on an NVIDIA L4 and 345 on a Tesla T4.
+Independently, the production docking has 11 targets whose three replicates span two GPU
+models (6 in net1, 5 in Cluster2), which `dock-merge` records in
+`targets_spanning_gpu_models` and reports as a warning. The raw per-replicate scores are
+kept in every case, so the size of any device effect can be checked directly rather than
+assumed; the self-rank readout is in any case invariant to any monotone transform applied
+uniformly across targets.
+
 ### The positive set is an input, not code
 
 Building it is clinical-guideline reading (EASL / NCCN / ESMO), so the stage requires
