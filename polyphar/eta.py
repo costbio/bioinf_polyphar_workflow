@@ -306,6 +306,21 @@ class Progress:
         except Exception:
             pass
 
+    def note(self, message: str) -> None:
+        """One operator-facing message from inside a stage: logged like any progress line
+        and pushed, because the reader is usually not watching the terminal.
+
+        A stage that stops early for a reason the operator must act on -- `control` with no
+        engine host, which prepares its library and hands the docking to a GPU elsewhere --
+        has something to say that is neither progress nor a failure. Like `done()`, this
+        must never turn a succeeding stage into a failed one, so it swallows its own
+        errors; `_notify` already does."""
+        try:
+            self._log(message)
+        except Exception:
+            pass
+        self._notify(self.stage, message)
+
     def _live_eta(self, fraction: float) -> str:
         remaining = (self.clock() - self.t0) * (1 - fraction) / fraction
         return format_eta(Estimate(remaining, "live rate"), datetime.now())

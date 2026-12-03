@@ -28,9 +28,15 @@ FAKE_POSED = FIX / "fake_smina_posed"
 class Prog:
     def __init__(self):
         self.calls = []
+        self.notes = []
 
     def advance(self, n=1, size=None):
         self.calls.append(n)
+
+    def note(self, message):
+        # control calls this when the host cannot reach an engine: it prepares the library
+        # and hands the docking elsewhere. The real Progress logs and pushes it.
+        self.notes.append(message)
 
 
 def _args(**kw):
@@ -993,3 +999,41 @@ def test_the_gpu_stop_note_does_not_advise_a_tool_that_does_not_exist():
     note_block = src[src.index("note = ("):src.index("_finish(layout, rows, notifier,\n"
                                                      "                f\"run stopped")]
     assert "--engine smina" in note_block
+
+
+@pytest.mark.openbabel
+def test_a_host_with_no_engine_prepares_the_library_and_stops(run_folder, monkeypatch):
+    """The GPU-less host's whole path through this stage.
+
+    POSEIDON holds the run folders and has no GPU, so this is the ONLY way `control`
+    ever starts there: write the co-crystal library, say so, and stop -- leaving exactly
+    the input `dock-export --control` needs.
+
+    It had never run. `run._gpu_stop` refused `control` in preflight, so this branch was
+    unreachable and the `progress.note` call inside it raised AttributeError the first
+    time it was allowed to execute. Nothing covered it, so nothing caught that.
+    """
+    from polyphar.stages import dock
+    from polyphar.stages import dock_unidock as unidock
+
+    layout = run_folder
+    monkeypatch.setattr(unidock, "gpu_model", lambda: None)
+    monkeypatch.setattr(dock, "require_engine_host",
+                        lambda a: (_ for _ in ()).throw(RuntimeError("no CUDA GPU found")))
+
+    prog = Prog()
+    counts = control.run(layout, _args(engine="unidock"), prog)
+
+    # the library is on disk -- without it `dock-export --control` refuses
+    lib = control.library_path(layout)
+    assert lib.is_file() and lib.stat().st_size > 0
+    assert counts.get("prepared_only") is True
+    assert counts["ligands"] >= 1
+
+    # it told the operator what to do next, and named the tool that actually exists
+    assert prog.notes, "the stage stopped silently"
+    said = " ".join(prog.notes)
+    assert "dock-export --control" in said and lib.name in said
+
+    # and it left no stale PASS behind for stats to read
+    assert not (layout.run_dir / control.INPUTS_POSITIVE_CONTROL).exists()
