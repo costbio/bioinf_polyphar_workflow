@@ -7,6 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+import pathlib
+import tempfile
+
 import pytest
 
 openbabel = pytest.importorskip(
@@ -1877,6 +1880,37 @@ def test_the_box_padding_is_part_of_a_draws_identity():
 
     key = lambda a: dock._unit_key("r", "psha", "lsha", 0, 42, dock._options(a, "e"))
     assert key(base) != key(padded), "changing the box must supersede recorded draws"
+
+
+def test_every_engine_setting_in_a_bundle_is_carried_onto_the_worker():
+    """A draw-defining setting that `verify_run_key` does not copy is dropped in silence.
+
+    The worker runs with ITS own args, so a field the bundle sets and this loop misses
+    leaves the GPU host using its default while the unit key, computed at export and never
+    recomputed, claims the bundle's value -- and `dock-merge` accepts the result, because
+    the key matches. `--num-modes 20` shipped a bundle keyed for 20 poses whose units were
+    every one of them drawn with the engine's default 3, and nothing anywhere said so.
+
+    So: whatever `engine_settings` can put in a key must come back out onto the worker."""
+    import json
+
+    a = _args()
+    a.engine = dock.ENGINE_UNIDOCK
+    a.num_modes = 20
+    a.search_mode = "detail"
+    a.batch_size = 77
+    emitted = dock.engine_settings(a)
+
+    bundle = tmp_bundle = pathlib.Path(tempfile.mkdtemp())
+    (bundle / "run_key.json").write_text(json.dumps({"options": dict(emitted)}))
+
+    host = _args()                      # a worker that was given none of these
+    host.engine = dock.ENGINE_UNIDOCK
+    out = dock.verify_run_key(bundle, host)
+
+    assert dock.engine_settings(out) == emitted, (
+        f"the worker would draw under {dock.engine_settings(out)} while the bundle's keys "
+        f"say {emitted}; a setting is missing from verify_run_key's copy loop")
 
 
 def test_num_modes_is_absent_from_a_unidock_key_until_it_is_asked_for():

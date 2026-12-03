@@ -2343,8 +2343,14 @@ def verify_run_key(bundle, args):
     opts = dict(read_run_key(bundle).get("options") or {})
     out = copy.copy(args)
     conflicts = []
+    # Every setting the WORKER must honour. A field that `engine_settings` can emit but
+    # that is missing here is silently dropped on the GPU host: the bundle's key says one
+    # thing, the engine does another, and the merge accepts the result because the key was
+    # decided at export and is never recomputed. That is how `--num-modes 20` produced a
+    # bundle keyed for 20 poses whose units were all drawn with the engine's default 3.
     for field, attr in (("engine_name", "engine"), ("search_mode", "search_mode"),
-                        ("batch_size", "batch_size")):
+                        ("batch_size", "batch_size"), ("num_modes", "num_modes"),
+                        ("exhaustiveness", "exhaustiveness")):
         if field not in opts:
             continue
         given = getattr(args, attr, None)
