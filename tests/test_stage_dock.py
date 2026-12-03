@@ -1782,6 +1782,66 @@ def test_a_draw_that_lost_more_than_the_cap_is_still_incomplete(run_folder, monk
     assert any("more than the 1 a draw may lose" in r for r in failed.reason)
 
 
+UNIDOCK_INVALID = ("[WARNING][2026-12-03 02:51:04,613][read_ligand.py 63] ligand "
+                   "/content/bundle/split/{lid}.sdf idx 0 is invalid mol")
+
+
+def _write_unidock_rejects(layout, label, replicate, ids):
+    """Uni-Dock's own log lines for records it refused to parse, plus the EMPTY filtered.tsv
+    a draw leaves behind when the wrapper itself dropped nothing."""
+    d = layout.docking / label / "replicates"
+    log = d / f"r{replicate}.log"
+    log.write_text(log.read_text()
+                   + "".join("\n" + UNIDOCK_INVALID.format(lid=i) for i in ids) + "\n")
+    (d / f"r{replicate}.filtered.tsv").write_text("id\treason\n")
+
+
+def test_the_engines_own_parse_rejects_are_read_beside_an_empty_filtered_tsv(
+        run_folder, monkeypatch):
+    """A ligand the ENGINE refused to parse is named in the unit log and nowhere else.
+
+    The wrapper never saw it, so it cannot appear in filtered.tsv -- and a draw that lost
+    nothing to the wrapper still leaves a header-only tsv behind. `dropped_ligands`
+    returned on that empty file and never read the log, so every one of those rejects was
+    "unexplained" and held its target incomplete. On net1's control that was 7 records
+    against all 475 targets, and the stage produced no readouts at all."""
+    layout, _ = run_folder
+    monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3")
+    assert dock.run(layout, _args(), Prog())["incomplete_targets"] == 2
+    for label in LABELS:
+        for r in range(3):
+            _write_unidock_rejects(layout, label, r, ["3"])
+    (layout.docking / "manifest.json").unlink()
+
+    counts = dock.run(layout, _args(), Prog())
+    assert counts["complete"] == 2 and counts["incomplete_targets"] == 0
+    rows = pd.read_csv(layout.docking / LABELS[0] / dock.EXCLUSIONS_FILE, sep="\t",
+                       dtype=str)
+    assert list(rows.ligand_id) == ["3"]
+    assert dock.PARSE_REJECT in " ".join(rows.reason)
+
+
+def test_a_parse_reject_does_not_count_against_the_broken_record_cap(run_folder,
+                                                                     monkeypatch):
+    """The cap catches a draw whose OUTPUT went wrong, shown by many ligands missing from
+    it. A parse reject is named before docking starts and never attempted, so it says
+    nothing about this draw's output and is identical in every draw of the same library.
+    Counting it made a small library undockable at any rate of malformed records: 1% of the
+    control's 33 co-crystal ligands is 1, so its 7 bad records held every target.
+    Here 3 of 20 is 15%, far past the 1% cap, and must still summarise."""
+    layout, _ = run_folder
+    monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3,5,7")
+    dock.run(layout, _args(), Prog())
+    for label in LABELS:
+        for r in range(3):
+            _write_unidock_rejects(layout, label, r, ["3", "5", "7"])
+    (layout.docking / "manifest.json").unlink()
+
+    counts = dock.run(layout, _args(), Prog())
+    assert counts["complete"] == 2 and counts["incomplete_targets"] == 0
+    assert counts["excluded_ligands"] == 6        # three ligands at each of two targets
+
+
 def test_the_merge_counts_the_ligands_it_excluded(run_folder, monkeypatch):
     """Exclusions are a (small) loss of screen coverage; a run that made them says so in
     its manifest rather than leaving it to be noticed in a per-target file."""

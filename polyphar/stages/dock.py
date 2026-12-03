@@ -1309,6 +1309,14 @@ EXCLUSIONS_FILE = "excluded_ligands.tsv"
 # incomplete -- the protection the coverage check was written for.
 MAX_EXCLUDED_FRACTION = 0.01
 _DROP_LINE = re.compile(r"\s*dropped (\S+?): (.*)$")
+# Uni-Dock rejects a record it cannot parse BEFORE docking starts ("33 ligands found",
+# then one of these per bad record) and simply leaves it out of the results. It writes
+# nothing to the wrapper's filtered.tsv, because the wrapper never saw the ligand.
+_UNIDOCK_INVALID = re.compile(
+    r".*read_ligand\.py[^]]*\]\s*ligand\s+(\S+?)\s+idx\s+\d+\s+is invalid mol")
+# Marks a drop the ENGINE made at parse time, as opposed to one `collect` made from a
+# score. The distinction matters to MAX_EXCLUDED_FRACTION; see _check_replicate.
+PARSE_REJECT = "the engine rejected this record before docking"
 
 
 def filtered_path(layout, u: Unit) -> Path:
@@ -1328,19 +1336,28 @@ def dropped_ligands(layout, u: Unit) -> dict[str, str]:
     the tsv was carried home out of the bundle have their drops only there, and a recorded
     draw is never re-drawn, so the alternative is work that cannot be redone."""
     out: dict[str, str] = {}
-    path = filtered_path(layout, u)
-    if path.is_file():
-        for line in _read_text(path).splitlines()[1:]:
-            if "\t" in line:
-                lid, reason = line.split("\t", 1)
-                out[lid.strip()] = reason.strip()
-        return out
+    # BOTH sources, always, with the tsv winning. They record different causes: the tsv
+    # holds what `collect` dropped on its score, the log additionally holds what the ENGINE
+    # refused to parse -- a ligand the wrapper never saw, so one it cannot have written to
+    # the tsv. Returning on a present-but-empty tsv (which is what a draw that lost nothing
+    # to `collect` leaves behind) hid every parse reject, and the target was then held
+    # incomplete for ligands the engine had already reported, by name, in the unit log.
     log = unit_paths(layout, u)[1]
     if log.is_file():
         for line in _read_text(log).splitlines():
             m = _DROP_LINE.match(line)
             if m:
                 out[m.group(1)] = m.group(2).strip()
+                continue
+            m = _UNIDOCK_INVALID.match(line)
+            if m:
+                out[Path(m.group(1)).stem] = PARSE_REJECT
+    path = filtered_path(layout, u)
+    if path.is_file():
+        for line in _read_text(path).splitlines()[1:]:
+            if "\t" in line:
+                lid, reason = line.split("\t", 1)
+                out[lid.strip()] = reason.strip()
     return out
 
 
@@ -1401,9 +1418,17 @@ def _check_replicate(layout, t: Target, u: Unit, library):
             return None, (f"incomplete: {len(unexplained)} ligand ID(s) without poses in "
                           f"{u.name}: {','.join(unexplained)}; "
                           f"log: {_rel(log, layout.run_dir)}"), {}
+        # The cap catches a BROKEN RECORD -- a draw whose output went wrong, which shows up
+        # as many ligands missing from it. A parse reject is not that: the engine names it
+        # before docking starts and never attempts it, so it says nothing about this draw's
+        # output and is identical in every draw of the same library. Counting it here made
+        # a small library undockable at any rate of malformed records -- 1% of the control's
+        # 33 co-crystal ligands is 1, so its 7 unparseable records held all 475 targets
+        # incomplete and the control produced no readouts at all.
+        counted = [i for i in missing if dropped.get(str(i)) != PARSE_REJECT]
         cap = max(1, math.ceil(len(library) * MAX_EXCLUDED_FRACTION))
-        if len(missing) > cap:
-            return None, (f"incomplete: the engine dropped {len(missing)} ligand ID(s) from "
+        if len(counted) > cap:
+            return None, (f"incomplete: the engine dropped {len(counted)} ligand ID(s) from "
                           f"{u.name}, more than the {cap} a draw may lose "
                           f"({MAX_EXCLUDED_FRACTION:.0%} of the library); "
                           f"log: {_rel(log, layout.run_dir)}"), {}
