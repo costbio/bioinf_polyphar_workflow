@@ -205,7 +205,13 @@ def run(layout, args, progress) -> dict:
     # the engine is not run here: everything outstanding simply stays outstanding
     spans = _warn_gpu_span(layout, progress, plan)
     counts = dock.run(
+        # library=: under --control the layout is the ControlLayout, which has no prepared
+        # library of its own. Without this, dock.run resolves one from the layout and
+        # raises "the `ligands` stage has not been run here" -- after the bundle has
+        # already been imported, so the GPU work is done and the merge still fails. Every
+        # other plan_for/run in this module passes it; this one did not.
         layout, args, progress, execute=False, discard_baseline=baseline,
+        library=control_lib,
         extra_counts={"merged": len(taken), "rejected": len(rejected),
                       "dropped": len(dropped),
                       "targets_spanning_gpu_models": len(spans)},
