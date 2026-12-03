@@ -550,8 +550,13 @@ mark_merged() { [ -n "$link_lost" ] || touch "$bundle/.merged"; }
 case "$merge_rc" in
     0) mark_merged ;;
     3) mark_merged; say "merged; work still outstanding (exit 3 from dock-merge)" ;;
+    # the backticks here MUST stay escaped: unescaped, bash command-substitutes them and
+    # the failure message tries to RUN the command it is quoting. It surfaced as
+    # "polyphar-docker: command not found" on a failed control merge, which is only
+    # harmless because the wrapper is not on PATH -- where it is, a failed merge would
+    # quietly re-run a merge from inside its own error handler.
     *) die "dock-merge failed (exit $merge_rc). The bundle is kept at $rel; results are in
-     $bundle/results. Fix the cause and re-run `polyphar-docker dock-merge --bundle $rel`." ;;
+     $bundle/results. Fix the cause and re-run \`polyphar-docker dock-merge --bundle $rel\`." ;;
 esac
 
 [ -n "$keep" ] || [ -n "$merge_only" ] || colab stop -s "$session" || true

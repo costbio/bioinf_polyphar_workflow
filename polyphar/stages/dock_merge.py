@@ -48,14 +48,20 @@ FLAG_FOR = {"base_seed": "--seed", "replicates": "--replicates",
             "batch_size": "--batch-size"}
 
 
-def _warn_gpu_span(layout, progress, args) -> list[str]:
+def _warn_gpu_span(layout, progress, plan) -> list[str]:
     """Warn when one target's replicates were drawn on different GPU models.
 
     Throughput and plausibly scores vary by device, so replicates split across an L4 and an
     A100 put a potential systematic difference INSIDE what is being averaged. The run is
     not refused -- the draws are real and the raw per-replicate records are kept -- but the
-    Methods have to know, and nothing else in the pipeline would ever say so."""
-    plan, _lib, _engine_v = dock.plan_for(layout, args)
+    Methods have to know, and nothing else in the pipeline would ever say so.
+
+    Takes the plan its caller already built. It used to re-derive one with
+    `dock.plan_for(layout, args)` and no `library=`, which is correct for the production
+    panel and fatal under `--control`: the ControlLayout has no prepared library of its
+    own, so merging the control's bundle died in the GPU-span warning -- after the GPU work
+    was done and paid for -- with "the `ligands` stage has not been run here". The caller's
+    plan is the same object this needs and is already built with the right library."""
     spans = []
     for label in sorted({u.label for u in plan.units}):
         models = {}
@@ -197,7 +203,7 @@ def run(layout, args, progress) -> dict:
     taken, rejected, dropped = dock.import_bundle(layout, plan, bundle)
     progress.advance(len(taken))
     # the engine is not run here: everything outstanding simply stays outstanding
-    spans = _warn_gpu_span(layout, progress, args)
+    spans = _warn_gpu_span(layout, progress, plan)
     counts = dock.run(
         layout, args, progress, execute=False, discard_baseline=baseline,
         extra_counts={"merged": len(taken), "rejected": len(rejected),

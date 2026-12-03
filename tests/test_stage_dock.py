@@ -1316,7 +1316,8 @@ def test_merge_warns_when_a_targets_replicates_span_gpu_models(run_folder, tmp_p
     dock_worker.run(layout, args, Prog())
     assert dock_merge.run(layout, args, Prog())["merged"] == 6
     capsys.readouterr()
-    assert dock_merge._warn_gpu_span(layout, Prog(), args) == []   # one host: no warning
+    _plan, _l, _e = dock.plan_for(layout, args)
+    assert dock_merge._warn_gpu_span(layout, Prog(), _plan) == []  # one host: no warning
 
     # now pretend r0 was drawn on an L4 and r1, r2 on an A100
     for i, model in enumerate(("NVIDIA L4", "NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-40GB")):
