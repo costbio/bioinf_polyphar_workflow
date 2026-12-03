@@ -62,7 +62,18 @@ import re
 import subprocess
 from pathlib import Path
 
-DEFAULT_SEARCH_MODE = "balance"
+DEFAULT_SEARCH_MODE = "balance"      # = exhaustiveness 384
+# Verified on the worker (2026-12-03), because the argparse namespace unidock_tools prints
+# shows `exhaustiveness: 128, max_step: 20` beside `search_mode: balance` and reads as if
+# the search were running at the `fast` preset. It is not:
+# unidock_tools/modules/docking/unidock.py builds its argv as
+#     if search_mode: cmd += ["--search_mode", search_mode]
+#     else:           cmd += ["--exhaustiveness", ..., "--max_step", ...]
+# so those two are dead defaults that never reach the binary whenever a search mode is
+# given, and Uni-Dock itself maps `balance` to exhaustiveness 384. The search is thorough;
+# a redocking failure here is therefore far more likely to be the scoring function than
+# the sampling, which is what `--num-modes` below exists to tell apart.
+#
 # How many poses `unidock_pipeline` WRITES. None = do not pass the flag, which leaves its
 # own default of 3 -- what every draw in this study was made with. It is output, not
 # search: the MC run has already visited whatever it visits, and this decides how much of

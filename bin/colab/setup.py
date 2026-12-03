@@ -53,6 +53,15 @@ sh("unidock --version 2>&1 | head -5", timeout=120, check=False)
 
 # unidock_tools hardcodes cmd = ["unidock"], with no shutil.which, so the binary has to be
 # on PATH of whatever process calls it -- launch.py re-exports this prefix for that reason.
+# NOTE (verified on the worker, 2026-12-03): this install is NOT what runs. The `unidock`
+# conda package ships its own `unidock_tools` (dist `unidock_tools-0.0.1`) into
+# /content/ud/lib/python3.14, and `unidocktools` on $PATH is that one. This pip install
+# lands in the system python's site-packages (a different interpreter) and is never
+# imported. It is kept only because `which unidocktools` is checked right after, and
+# removing it is a change to the worker's environment that belongs with a rerun, not
+# beside one. Whatever replaces it must pin a version: neither install is pinned today, so
+# the wrapper that sets search_mode, num_modes and energy_range can change under us
+# between runs while the engine BINARY stays version-gated at >= 1.2.0.
 sh(f"{sys.executable} -m pip install -q unidock-tools", timeout=1200)
 sh("which unidocktools", timeout=180)
 
