@@ -134,6 +134,11 @@ Outputs in 08_stats/
     results.csv      one row per arm (the test)
     balance.csv      per arm and stratum: the positives' size against their controls'
     per_drug.csv     exploratory per-drug elevation, BH FDR
+    tiers.csv        the manuscript grid: threshold x min_targets, Fisher-tested
+                     against the rest of the library on the SAME panel, both
+                     counting modes, BH over the grid, selected cell marked
+    tier_pairs.csv   every (molecule, target) pair of every molecule passing the
+                     selected cell -- the shortlist for literature mining
     surface.csv      the descriptive threshold x min_targets grid (no p-values)
     surface.md       the same grid as a table
     summary.md       what a reader needs to not misread the above
@@ -285,6 +290,29 @@ POSITIVE_SET_COLUMNS = ("set", "ID", "name", "subgroup", "source")
 STRATA = "strata.json"
 RESULTS = "results.csv"
 PER_DRUG = "per_drug.csv"
+TIERS = "tiers.csv"
+TIER_PAIRS = "tier_pairs.csv"
+# The manuscript's own analysis, reproduced: a molecule PASSES a cell if it scores at or
+# below `score_threshold` at `min_targets` or more distinct targets, and the cell is tested
+# with a one-sided Fisher exact test of the drug set against the REST OF THE LIBRARY on
+# that same panel. No second disease, no size matching -- this is a prioritisation grid
+# whose output is validated downstream by literature mining (SKiM-GPT), not a selectivity
+# test. It is written to its OWN files: surface.csv is pre-registered as p-value-free and
+# is left exactly as it is.
+TIER_COLUMNS = ["panel", "drug_set", "counted_by", "score_threshold", "min_targets",
+                "n_set", "n_set_passing", "pass_rate_set",
+                "n_library", "n_library_passing", "pass_rate_library",
+                "enrichment", "odds_ratio", "fisher_p", "fisher_q_bh", "grid_cells",
+                "selected"]
+TIER_PAIR_COLUMNS = ["panel", "drug_set", "score_threshold", "min_targets", "counted_by",
+                     "ID", "name", "in_set", "n_targets_passing", "n_proteins_passing",
+                     "target", "protein", "score"]
+# "target" counts distinct pockets; "protein" counts distinct UniProt accessions. The 2023
+# notebook counted distinct pdb_code, which is nearer `protein`: with v2's multi-pocket
+# proteins, counting pockets lets one protein supply several "simultaneous targets".
+COUNT_MODES = ("target", "protein")
+TIER_ALPHA = 0.05
+
 SURFACE = "surface.csv"
 SURFACE_MD = "surface.md"
 SUMMARY_MD = "summary.md"
@@ -384,6 +412,10 @@ def add_arguments(parser) -> None:
     # merges the stages' options, so sharing it would make one flag move two things.
     parser.add_argument("--permutation-seed", type=int, default=SEED, metavar="N",
                         help=f"seed for the label permutations (default {SEED})")
+    parser.add_argument("--tier-alpha", type=float, default=TIER_ALPHA, metavar="A",
+                        help=f"BH q below which a cell of the manuscript grid counts as "
+                             f"significant when picking the shortlist cell for "
+                             f"{TIER_PAIRS} (default {TIER_ALPHA})")
     parser.add_argument("--min-coverage", type=float, default=MIN_COVERAGE, metavar="F",
                         help=f"share of the panel's proteins AND of its targets a ligand "
                              f"must be scored on to carry an M (default {MIN_COVERAGE})")
@@ -841,6 +873,110 @@ def surface_rows(panel: str, drug_set: str, counts_positive: dict, counts_contro
                 "frac_positive_meeting": round(mp / n_pos, 6) if n_pos else "",
                 "n_control": n_ctl, "n_control_meeting": mc,
                 "frac_control_meeting": round(mc / n_ctl, 6) if n_ctl else ""})
+    return rows
+
+
+def fisher_greater(a: int, b: int, c: int, d: int) -> tuple:
+    """(odds ratio, one-sided p) for [[a, b], [c, d]], alternative='greater'.
+
+    a/b = set drugs passing/failing, c/d = the rest of the library passing/failing. This is
+    `calculate_pass_rates_and_significance` from the 2023 notebook, with the contingency
+    table built from counts that are computed once (there, `d` was derived by subtraction
+    and clamped at 0, which silently absorbed any disagreement between the two sources)."""
+    from scipy.stats import fisher_exact
+
+    if min(a, b, c, d) < 0 or (a + b) == 0 or (c + d) == 0:
+        return float("nan"), float("nan")
+    res = fisher_exact([[a, b], [c, d]], alternative="greater")
+    return float(res[0]), float(res[1])
+
+
+def passing_counts(scores_by_ligand: dict, threshold: float) -> dict:
+    """{ligand ID: number of distinct keys scoring <= threshold}."""
+    return {lid: len({k for k, s in by_key.items() if s <= threshold})
+            for lid, by_key in scores_by_ligand.items()}
+
+
+def tier_rows(panel_name: str, drug_set: str, counted_by: str, in_set: dict, rest: dict,
+              thresholds=SURFACE_THRESHOLDS, min_targets=SURFACE_MIN_TARGETS) -> list:
+    """The manuscript grid for one panel x drug set x counting mode, Fisher-tested.
+
+    `in_set` / `rest` are {ligand ID: {key: score}} where key is a target label or an
+    accession. BH runs over this grid ONLY -- the cell is chosen from the grid, so the
+    number of cells it was chosen from travels with it in `grid_cells`, and the honest
+    reading of `fisher_p` is "before accounting for that choice"."""
+    rows = []
+    n_set, n_lib = len(in_set), len(rest)
+    for t in thresholds:
+        hp = passing_counts(in_set, t)
+        hc = passing_counts(rest, t)
+        for k in min_targets:
+            a = sum(1 for h in hp.values() if h >= k)
+            c = sum(1 for h in hc.values() if h >= k)
+            b, d = n_set - a, n_lib - c
+            odds, p = fisher_greater(a, b, c, d)
+            rs = a / n_set if n_set else float("nan")
+            rl = c / n_lib if n_lib else float("nan")
+            rows.append({
+                "panel": panel_name, "drug_set": drug_set, "counted_by": counted_by,
+                "score_threshold": f"{t:g}", "min_targets": k,
+                "n_set": n_set, "n_set_passing": a, "pass_rate_set": _num(rs),
+                "n_library": n_lib, "n_library_passing": c, "pass_rate_library": _num(rl),
+                "enrichment": _num(rs / rl) if rl else "",
+                "odds_ratio": _num(odds), "fisher_p": _num(p),
+                "fisher_q_bh": "", "grid_cells": len(thresholds) * len(min_targets),
+                "selected": ""})
+    ps = [r["fisher_p"] for r in rows]
+    usable = [(i, v) for i, v in enumerate(ps) if isinstance(v, float) and math.isfinite(v)]
+    if usable:
+        q = benjamini_hochberg([v for _i, v in usable])
+        for (i, _v), qq in zip(usable, q):
+            rows[i]["fisher_q_bh"] = _num(qq)
+    return rows
+
+
+def select_cell(rows, alpha: float = 0.05) -> dict:
+    """The most stringent SIGNIFICANT cell, else the most stringent cell any set drug
+    passes, else None. "Most stringent" = lowest threshold, then highest min_targets.
+
+    The 2023 notebook picked its cell by hand (liver subtype 1: min_score -9,
+    min_targets 9) and the choice left no trace in any output. Here the rule is fixed and
+    the chosen row is marked, so which cell the shortlist came from is always on the file."""
+    def stringency(r):
+        return (float(r["score_threshold"]), -int(r["min_targets"]))
+
+    sig = [r for r in rows
+           if isinstance(r["fisher_q_bh"], float) and r["fisher_q_bh"] < alpha
+           and int(r["n_set_passing"]) > 0]
+    pool = sig or [r for r in rows if int(r["n_set_passing"]) > 0]
+    return min(pool, key=stringency) if pool else None
+
+
+def tier_pair_rows(panel_name, drug_set, cell, in_set, rest, members, names,
+                   protein_of_key) -> list:
+    """Every (molecule, target) pair of every molecule passing `cell` -- the shortlist the
+    literature-mining step (SKiM-GPT) consumes. Set members are always emitted, passing or
+    not, so a guideline drug never vanishes from the handoff without a row saying so."""
+    if not cell:
+        return []
+    t, k, mode = float(cell["score_threshold"]), int(cell["min_targets"]), cell["counted_by"]
+    rows = []
+    for lid, by_key in sorted({**rest, **in_set}.items()):
+        passing = {key: sc for key, sc in by_key.items() if sc <= t}
+        n_tgt = len(passing)
+        n_prot = len({protein_of_key.get(key, key) for key in passing})
+        n = n_prot if mode == "protein" else n_tgt
+        if n < k and lid not in members:
+            continue
+        for key, sc in sorted(passing.items(), key=lambda kv: kv[1]):
+            rows.append({
+                "panel": panel_name, "drug_set": drug_set,
+                "score_threshold": cell["score_threshold"], "min_targets": k,
+                "counted_by": mode, "ID": lid,
+                "name": names.get(lid, ""), "in_set": lid in members,
+                "n_targets_passing": n_tgt, "n_proteins_passing": n_prot,
+                "target": key, "protein": protein_of_key.get(key, ""),
+                "score": _num(sc)})
     return rows
 
 
@@ -1790,6 +1926,7 @@ def run(layout, args, progress) -> dict:
     min_coverage = float(getattr(args, "min_coverage", MIN_COVERAGE))
     sizes = {r["ID"]: r["heavy_atoms"] for r in library}
     result_rows, drug_rows, surface, balance = [], [], [], []
+    tiers, tier_pairs = [], []
     per_panel = {}
     for panel in panels:
         pct = percentile_matrix(panel.pooled)
@@ -1872,6 +2009,9 @@ def run(layout, args, progress) -> dict:
                 arm_name=f"{drug_set} multi-target on {panel.name}",
                 balance_out=balance))
             surface.extend(_surface_for(panel, members, m_pooled, drug_set))
+            # the manuscript's own grid, in its own files (see TIER_COLUMNS)
+            tiers.extend(_tiers_for(panel, members, m_pooled, drug_set, library,
+                                    tier_pairs, args))
             if is_primary_panel:
                 drug_rows.extend(_per_drug(panel, members, m_pooled, strata, drug_set,
                                            library))
@@ -1977,6 +2117,8 @@ def run(layout, args, progress) -> dict:
                     f"and is conservative in the unhelpful direction. The contrast row "
                     f"({FAMILY_CONTRAST} family) is what actually tests the prediction")
 
+    _write_csv(d / TIERS, TIER_COLUMNS, tiers)
+    _write_csv(d / TIER_PAIRS, TIER_PAIR_COLUMNS, tier_pairs)
     _write_csv(d / RESULTS, RESULT_COLUMNS, result_rows)
     _write_csv(d / PER_DRUG, PER_DRUG_COLUMNS, drug_rows)
     _write_csv(d / BALANCE, BALANCE_COLUMNS, balance)
@@ -2052,6 +2194,46 @@ def _surface_for(panel, members, m_pooled, drug_set) -> list:
     pos = {lid: v for lid, v in scores.items() if lid in members and lid in m_pooled}
     ctl = {lid: v for lid, v in scores.items() if lid not in members and lid in m_pooled}
     return surface_rows(panel.name, drug_set, pos, ctl)
+
+
+def _tiers_for(panel, members, m_pooled, drug_set, library, pair_out, args) -> list:
+    """The manuscript grid for one panel x drug set, both counting modes, and the
+    shortlist for the selected cell appended to `pair_out`."""
+    by_target: dict = {}
+    for label, by_id in panel.pooled.items():
+        for lid, sc in by_id.items():
+            if lid in m_pooled:
+                by_target.setdefault(lid, {})[label] = sc
+    # the protein view keeps each protein's BEST pocket score, so a protein with several
+    # pockets contributes one target, not several
+    by_protein: dict = {}
+    for lid, by_label in by_target.items():
+        d = by_protein.setdefault(lid, {})
+        for label, sc in by_label.items():
+            acc = panel.protein_of.get(label)
+            if acc is not None and sc < d.get(acc, float("inf")):
+                d[acc] = sc
+    protein_of_key = dict(panel.protein_of)
+    names = {r["ID"]: r["name"] for r in library}
+    alpha = float(getattr(args, "tier_alpha", TIER_ALPHA))
+
+    rows = []
+    for mode, view in (("target", by_target), ("protein", by_protein)):
+        in_set = {lid: v for lid, v in view.items() if lid in members}
+        rest = {lid: v for lid, v in view.items() if lid not in members}
+        grid = tier_rows(panel.name, drug_set, mode, in_set, rest)
+        cell = select_cell(grid, alpha)
+        if cell is not None:
+            cell["selected"] = True
+            pair_out.extend(tier_pair_rows(
+                panel.name, drug_set, cell,
+                in_set if mode == "target" else
+                {lid: by_target[lid] for lid in in_set},
+                rest if mode == "target" else
+                {lid: by_target[lid] for lid in rest},
+                members, names, protein_of_key))
+        rows.extend(grid)
+    return rows
 
 
 def _per_drug(panel, members, m_pooled, strata, drug_set, library) -> list:

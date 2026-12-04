@@ -1482,3 +1482,98 @@ def test_the_per_ligand_table_carries_the_count_arms_own_number(tmp_path):
         assert int(r["multi_target"]) == int(int(r["n_hits"]) >= stats.MIN_HITS)
         assert 0 <= int(r["n_hits"]) <= int(r["n_proteins"] or 0)
     assert any(int(r["n_hits"]) > 0 for r in rows), "no ligand reached the top 5 % anywhere"
+
+
+# --- the manuscript grid (tiers.csv / tier_pairs.csv) -----------------------------------
+
+def test_fisher_matches_the_notebooks_contingency_table():
+    """`calculate_pass_rates_and_significance`: set drugs passing/failing vs the rest of
+    the library passing/failing, one-sided 'greater'."""
+    odds, p = stats.fisher_greater(5, 27, 100, 1800)
+    assert odds == pytest.approx(3.3333333, rel=1e-5)
+    assert p == pytest.approx(0.0268251, rel=1e-4)
+    assert stats.fisher_greater(0, 0, 10, 10) != stats.fisher_greater(1, 1, 10, 10)
+    import math
+    assert math.isnan(stats.fisher_greater(0, 0, 0, 0)[1])
+
+
+def test_a_molecule_passes_a_cell_on_count_of_distinct_keys_below_threshold():
+    """The notebook's rule: score <= threshold at >= min_targets DISTINCT targets."""
+    scores = {"a": {"t1": -10.0, "t2": -9.0, "t3": -5.0},
+              "b": {"t1": -10.0, "t2": -4.0, "t3": -4.0}}
+    assert stats.passing_counts(scores, -9.0) == {"a": 2, "b": 1}
+    assert stats.passing_counts(scores, -11.0) == {"a": 0, "b": 0}
+
+
+def test_the_tier_grid_is_written_with_both_counting_modes(tmp_path):
+    run, _ = _run_folder(tmp_path, two_pockets_for=("P001",))
+    _positive_set(run)
+    stats.run(RunLayout(run), _args(run), _Progress())
+    rows = _rows(run / "08_stats" / stats.TIERS)
+    assert rows and {"target", "protein"} == {r["counted_by"] for r in rows}
+    assert {r["drug_set"] for r in rows} == {"hcc", "ad"}
+    n_cells = len(stats.SURFACE_THRESHOLDS) * len(stats.SURFACE_MIN_TARGETS)
+    for r in rows:
+        assert int(r["grid_cells"]) == n_cells
+        assert r["fisher_p"] != "" or int(r["n_set"]) == 0
+        if r["fisher_p"] != "":
+            assert 0.0 <= float(r["fisher_p"]) <= 1.0
+            assert float(r["fisher_q_bh"]) >= float(r["fisher_p"]) - 1e-9
+    # at the loosest threshold / 1 target, the protein view can never exceed the target one
+    for ds in ("hcc", "ad"):
+        by = {r["counted_by"]: r for r in rows
+              if r["drug_set"] == ds and r["score_threshold"] == "-7"
+              and r["min_targets"] == "50"}
+        assert int(by["protein"]["n_set_passing"]) <= int(by["target"]["n_set_passing"])
+
+
+def test_the_selected_cell_is_marked_and_is_the_most_stringent(tmp_path):
+    """The 2023 notebook picked its cell by hand and left no trace. The rule is fixed here
+    and the chosen row carries `selected`."""
+    run, _ = _run_folder(tmp_path)
+    _positive_set(run)
+    stats.run(RunLayout(run), _args(run), _Progress())
+    rows = _rows(run / "08_stats" / stats.TIERS)
+    for key in {(r["panel"], r["drug_set"], r["counted_by"]) for r in rows}:
+        group = [r for r in rows if (r["panel"], r["drug_set"], r["counted_by"]) == key]
+        sel = [r for r in group if r["selected"] == "True"]
+        assert len(sel) <= 1
+        if sel:
+            s = sel[0]
+            sig = [r for r in group if r["fisher_q_bh"] != ""
+                   and float(r["fisher_q_bh"]) < 0.05 and int(r["n_set_passing"]) > 0]
+            pool = sig or [r for r in group if int(r["n_set_passing"]) > 0]
+            best = min(pool, key=lambda r: (float(r["score_threshold"]),
+                                            -int(r["min_targets"])))
+            assert (s["score_threshold"], s["min_targets"]) == \
+                (best["score_threshold"], best["min_targets"])
+
+
+def test_the_shortlist_names_the_cell_it_came_from_and_keeps_every_set_member(tmp_path):
+    """A guideline drug must never vanish from the literature-mining handoff silently."""
+    run, _ = _run_folder(tmp_path)
+    _positive_set(run)
+    stats.run(RunLayout(run), _args(run), _Progress())
+    pairs = _rows(run / "08_stats" / stats.TIER_PAIRS)
+    assert pairs
+    for r in pairs:
+        assert r["score_threshold"] != "" and r["min_targets"] != ""
+        assert float(r["score"]) <= float(r["score_threshold"])
+        assert r["protein"] != "" and r["target"] != ""
+    emitted = {r["ID"] for r in pairs if r["in_set"] == "True"}
+    tiers = _rows(run / "08_stats" / stats.TIERS)
+    sel = [r for r in tiers if r["selected"] == "True" and r["drug_set"] == "hcc"]
+    if sel:
+        assert emitted & set(HCC_POSITIVES), "no HCC drug reached the handoff"
+
+
+def test_the_preregistered_surface_still_carries_no_p_value(tmp_path):
+    """The manuscript grid lives in its OWN file. surface.csv is pre-registered as
+    p-value-free and must stay that way."""
+    run, _ = _run_folder(tmp_path)
+    _positive_set(run)
+    stats.run(RunLayout(run), _args(run), _Progress())
+    header = (run / "08_stats" / stats.SURFACE).read_text().splitlines()[0]
+    assert "fisher" not in header and "odds" not in header
+    assert set(header.split(",")) == set(stats.SURFACE_COLUMNS)
+    assert "fisher" in (run / "08_stats" / stats.TIERS).read_text().splitlines()[0]
