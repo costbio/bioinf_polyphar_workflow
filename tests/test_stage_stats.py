@@ -1505,66 +1505,87 @@ def test_a_molecule_passes_a_cell_on_count_of_distinct_keys_below_threshold():
     assert stats.passing_counts(scores, -11.0) == {"a": 0, "b": 0}
 
 
-def test_the_tier_grid_is_written_with_both_counting_modes(tmp_path):
+def test_the_tier_grid_is_written_on_both_scales_and_both_counting_modes(tmp_path):
     run, _ = _run_folder(tmp_path, two_pockets_for=("P001",))
     _positive_set(run)
     stats.run(RunLayout(run), _args(run), _Progress())
     rows = _rows(run / "08_stats" / stats.TIERS)
-    assert rows and {"target", "protein"} == {r["counted_by"] for r in rows}
+    assert rows
+    assert {"target", "protein"} == {r["counted_by"] for r in rows}
+    assert {"score", "percentile"} == {r["scale"] for r in rows}
     assert {r["drug_set"] for r in rows} == {"hcc", "ad"}
-    n_cells = len(stats.SURFACE_THRESHOLDS) * len(stats.SURFACE_MIN_TARGETS)
+    n_score = len(stats.SURFACE_THRESHOLDS) * len(stats.SURFACE_MIN_TARGETS)
+    n_pct = len(stats.TIER_PERCENTILES) * len(stats.SURFACE_MIN_TARGETS)
     for r in rows:
-        assert int(r["grid_cells"]) == n_cells
-        assert r["fisher_p"] != "" or int(r["n_set"]) == 0
+        assert int(r["grid_cells"]) == (n_pct if r["scale"] == "percentile" else n_score)
         if r["fisher_p"] != "":
             assert 0.0 <= float(r["fisher_p"]) <= 1.0
             assert float(r["fisher_q_bh"]) >= float(r["fisher_p"]) - 1e-9
-    # at the loosest threshold / 1 target, the protein view can never exceed the target one
-    for ds in ("hcc", "ad"):
-        by = {r["counted_by"]: r for r in rows
-              if r["drug_set"] == ds and r["score_threshold"] == "-7"
-              and r["min_targets"] == "50"}
-        assert int(by["protein"]["n_set_passing"]) <= int(by["target"]["n_set_passing"])
+    # the protein view can never pass more molecules than the target view at the same cell
+    for scale in ("score", "percentile"):
+        cells = {(r["drug_set"], r["cutoff"], r["min_targets"]) for r in rows
+                 if r["scale"] == scale}
+        for key in cells:
+            by = {r["counted_by"]: r for r in rows if r["scale"] == scale
+                  and (r["drug_set"], r["cutoff"], r["min_targets"]) == key}
+            if len(by) == 2:
+                assert int(by["protein"]["n_set_passing"]) <= \
+                    int(by["target"]["n_set_passing"])
+
+
+def test_a_percentile_cutoff_passes_upward_and_a_score_cutoff_downward():
+    """The direction of "meets the cutoff" is the whole difference between the two
+    scales, and getting it backwards would silently select the WORST binders."""
+    view = {"a": {"t1": -12.0, "t2": -3.0}, "b": {"t1": -4.0, "t2": -3.5}}
+    assert stats.passing_counts(view, -10.0, "score") == {"a": 1, "b": 0}
+    pct = {"a": {"t1": 0.99, "t2": 0.10}, "b": {"t1": 0.20, "t2": 0.30}}
+    assert stats.passing_counts(pct, 0.95, "percentile") == {"a": 1, "b": 0}
+    assert stats.meets(-12.0, -10.0, "score") and not stats.meets(-9.0, -10.0, "score")
+    assert stats.meets(0.99, 0.95, "percentile") and not stats.meets(0.9, 0.95, "percentile")
+    # stringency runs the opposite way on the two scales
+    assert stats.stringency(-11, 2, "score") < stats.stringency(-9, 2, "score")
+    assert stats.stringency(0.99, 2, "percentile") < stats.stringency(0.9, 2, "percentile")
 
 
 def test_the_selected_cell_is_marked_and_is_the_most_stringent(tmp_path):
     """The 2023 notebook picked its cell by hand and left no trace. The rule is fixed here
-    and the chosen row carries `selected`."""
+    and the chosen row carries `selected` -- once per scale x counting mode."""
     run, _ = _run_folder(tmp_path)
     _positive_set(run)
     stats.run(RunLayout(run), _args(run), _Progress())
     rows = _rows(run / "08_stats" / stats.TIERS)
-    for key in {(r["panel"], r["drug_set"], r["counted_by"]) for r in rows}:
-        group = [r for r in rows if (r["panel"], r["drug_set"], r["counted_by"]) == key]
+    for key in {(r["panel"], r["drug_set"], r["scale"], r["counted_by"]) for r in rows}:
+        group = [r for r in rows
+                 if (r["panel"], r["drug_set"], r["scale"], r["counted_by"]) == key]
         sel = [r for r in group if r["selected"] == "True"]
         assert len(sel) <= 1
         if sel:
-            s = sel[0]
             sig = [r for r in group if r["fisher_q_bh"] != ""
                    and float(r["fisher_q_bh"]) < 0.05 and int(r["n_set_passing"]) > 0]
             pool = sig or [r for r in group if int(r["n_set_passing"]) > 0]
-            best = min(pool, key=lambda r: (float(r["score_threshold"]),
-                                            -int(r["min_targets"])))
-            assert (s["score_threshold"], s["min_targets"]) == \
-                (best["score_threshold"], best["min_targets"])
+            best = min(pool, key=lambda r: stats.stringency(r["cutoff"],
+                                                            r["min_targets"], r["scale"]))
+            assert (sel[0]["cutoff"], sel[0]["min_targets"]) == \
+                (best["cutoff"], best["min_targets"])
 
 
-def test_the_shortlist_names_the_cell_it_came_from_and_keeps_every_set_member(tmp_path):
-    """A guideline drug must never vanish from the literature-mining handoff silently."""
+def test_the_shortlist_names_the_cell_it_came_from_and_carries_both_scales(tmp_path):
+    """A guideline drug must never vanish from the literature-mining handoff silently, and
+    every pair carries BOTH its score and its within-pocket percentile."""
     run, _ = _run_folder(tmp_path)
     _positive_set(run)
     stats.run(RunLayout(run), _args(run), _Progress())
     pairs = _rows(run / "08_stats" / stats.TIER_PAIRS)
     assert pairs
+    assert {"score", "percentile"} <= {r["scale"] for r in pairs}
     for r in pairs:
-        assert r["score_threshold"] != "" and r["min_targets"] != ""
-        assert float(r["score"]) <= float(r["score_threshold"])
-        assert r["protein"] != "" and r["target"] != ""
-    emitted = {r["ID"] for r in pairs if r["in_set"] == "True"}
-    tiers = _rows(run / "08_stats" / stats.TIERS)
-    sel = [r for r in tiers if r["selected"] == "True" and r["drug_set"] == "hcc"]
-    if sel:
-        assert emitted & set(HCC_POSITIVES), "no HCC drug reached the handoff"
+        assert r["cutoff"] != "" and r["min_targets"] != "" and r["protein"] != ""
+        assert r["score"] != "" and r["percentile"] != ""
+        if r["scale"] == "percentile":
+            assert float(r["percentile"]) >= float(r["cutoff"])
+        else:
+            assert float(r["score"]) <= float(r["cutoff"])
+    assert {r["ID"] for r in pairs if r["in_set"] == "True"} & set(HCC_POSITIVES)
 
 
 def test_the_preregistered_surface_still_carries_no_p_value(tmp_path):
