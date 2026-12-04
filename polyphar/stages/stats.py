@@ -305,8 +305,13 @@ TIER_PAIRS = "tier_pairs.csv"
 # an absolute cutoff from acting as a molecular-weight filter (docking score scales with
 # size: corr(M, heavy atoms) = +0.54 on net1, and the HCC set averages 28.4 heavy atoms
 # against the AD set's 21.8).
+# `percentile_sized` ranks each drug against drugs of ITS OWN heavy-atom quintile at that
+# pocket. Measured on net1, corr(M, heavy atoms) is +0.535 raw, +0.535 on plain
+# percentiles, -0.914 on ligand efficiency (score/heavy atoms -- a STRONGER bias, just
+# inverted, favouring small molecules) and +0.042 here. This is the only one of the four
+# that actually decorrelates, because it matches on size instead of correcting for it.
 TIER_PERCENTILES = (0.90, 0.95, 0.98, 0.99, 0.995)
-TIER_SCALES = ("score", "percentile")
+TIER_SCALES = ("score", "percentile", "percentile_sized")
 
 TIER_COLUMNS = ["panel", "drug_set", "scale", "counted_by", "cutoff", "min_targets",
                 "n_set", "n_set_passing", "pass_rate_set",
@@ -315,7 +320,8 @@ TIER_COLUMNS = ["panel", "drug_set", "scale", "counted_by", "cutoff", "min_targe
                 "selected"]
 TIER_PAIR_COLUMNS = ["panel", "drug_set", "scale", "cutoff", "min_targets", "counted_by",
                      "ID", "name", "in_set", "n_targets_passing", "n_proteins_passing",
-                     "target", "protein", "score", "percentile"]
+                     "target", "protein", "score", "percentile",
+                     "percentile_sized"]
 # "target" counts distinct pockets; "protein" counts distinct UniProt accessions. The 2023
 # notebook counted distinct pdb_code, which is nearer `protein`: with v2's multi-pocket
 # proteins, counting pockets lets one protein supply several "simultaneous targets".
@@ -579,6 +585,30 @@ def multi_target(per_target: dict, protein_of: dict,
     for lid, by_protein in best.items():
         n = sum(1 for pct in by_protein.values() if pct >= hit_percentile)
         out[lid] = (1.0 if n >= min_hits else 0.0, len(by_protein), hits[lid])
+    return out
+
+
+def percentile_matrix_sized(by_label: dict, strata: dict) -> dict:
+    """Within-pocket percentiles computed INSIDE each heavy-atom stratum.
+
+    Plain percentiles remove pocket generosity but not ligand size: a big molecule scores
+    well at every pocket, so it is in the top 5 % of every pocket, and corr(M, heavy atoms)
+    stays at +0.54. Ranking a drug only against drugs of its own size quintile removes
+    that by construction (+0.04 measured on net1) without touching the score.
+
+    Dividing by size instead -- ligand efficiency -- does NOT do this: it over-corrects to
+    -0.91, which is the same artifact with the sign flipped."""
+    bins = strata["bins"]
+    out = {}
+    for label, scores in by_label.items():
+        groups: dict = {}
+        for lid, sc in scores.items():
+            groups.setdefault(bins[lid][0] if lid in bins else -1, []).append((lid, sc))
+        row = {}
+        for _b, items in groups.items():
+            ps = percentiles([sc for _lid, sc in items])
+            row.update(zip((lid for lid, _sc in items), ps))
+        out[label] = row
     return out
 
 
@@ -902,7 +932,7 @@ def fisher_greater(a: int, b: int, c: int, d: int) -> tuple:
 
 def meets(value: float, cutoff: float, scale: str) -> bool:
     """A score passes by being LOW enough; a percentile passes by being HIGH enough."""
-    return value >= cutoff if scale == "percentile" else value <= cutoff
+    return value >= cutoff if scale.startswith("percentile") else value <= cutoff
 
 
 def passing_counts(by_ligand: dict, cutoff: float, scale: str = "score") -> dict:
@@ -914,7 +944,8 @@ def passing_counts(by_ligand: dict, cutoff: float, scale: str = "score") -> dict
 def stringency(cutoff: float, min_targets: int, scale: str) -> tuple:
     """Sort key: most stringent first. Low cutoff is stringent for scores, high for
     percentiles; more required targets is stringent on both."""
-    return (-float(cutoff) if scale == "percentile" else float(cutoff), -int(min_targets))
+    return (-float(cutoff) if scale.startswith("percentile") else float(cutoff),
+            -int(min_targets))
 
 
 def tier_rows(panel_name: str, drug_set: str, scale: str, counted_by: str,
@@ -927,7 +958,8 @@ def tier_rows(panel_name: str, drug_set: str, scale: str, counted_by: str,
     (scale="percentile"). BH runs over THIS grid only -- the cell is chosen from it, so
     `grid_cells` travels on every row and `fisher_p` reads as "before that choice"."""
     if cutoffs is None:
-        cutoffs = TIER_PERCENTILES if scale == "percentile" else SURFACE_THRESHOLDS
+        cutoffs = (TIER_PERCENTILES if scale.startswith("percentile")
+                   else SURFACE_THRESHOLDS)
     rows = []
     n_set, n_lib = len(in_set), len(rest)
     for cut in cutoffs:
@@ -974,8 +1006,8 @@ def select_cell(rows, alpha: float = 0.05) -> dict:
     return min(pool, key=lambda r: stringency(r["cutoff"], r["min_targets"], r["scale"]))
 
 
-def tier_pair_rows(panel_name, drug_set, cell, by_target, by_target_pct, members, names,
-                   protein_of_key) -> list:
+def tier_pair_rows(panel_name, drug_set, cell, by_target, by_target_pct,
+                   by_target_sized, members, names, protein_of_key) -> list:
     """Every (molecule, target) pair of every molecule passing `cell` -- the shortlist the
     literature-mining step (SKiM-GPT) consumes. Set members are always emitted, passing or
     not, so a guideline drug never vanishes from the handoff without a row saying so.
@@ -990,7 +1022,8 @@ def tier_pair_rows(panel_name, drug_set, cell, by_target, by_target_pct, members
     for lid in sorted(by_target):
         by_label = by_target[lid]
         pcts = by_target_pct.get(lid, {})
-        chosen = pcts if scale == "percentile" else by_label
+        sized = by_target_sized.get(lid, {})
+        chosen = {"percentile": pcts, "percentile_sized": sized}.get(scale, by_label)
         passing = {key: v for key, v in chosen.items() if meets(v, cut, scale)}
         n_tgt = len(passing)
         n_prot = len({protein_of_key.get(key, key) for key in passing})
@@ -1004,7 +1037,8 @@ def tier_pair_rows(panel_name, drug_set, cell, by_target, by_target_pct, members
                 "n_targets_passing": n_tgt, "n_proteins_passing": n_prot,
                 "target": key, "protein": protein_of_key.get(key, ""),
                 "score": _num(by_label.get(key, "")),
-                "percentile": _num(pcts.get(key, ""))})
+                "percentile": _num(pcts.get(key, "")),
+                "percentile_sized": _num(sized.get(key, ""))})
     return rows
 
 
@@ -1958,6 +1992,7 @@ def run(layout, args, progress) -> dict:
     per_panel = {}
     for panel in panels:
         pct = percentile_matrix(panel.pooled)
+        pct_sized = percentile_matrix_sized(panel.pooled, strata)
         m_raw = m_statistic(pct, panel.protein_of)
         in_library = set(strata["of"])
         m_pooled = _usable_m(panel, m_raw, min_coverage, in_library)
@@ -2039,7 +2074,7 @@ def run(layout, args, progress) -> dict:
             surface.extend(_surface_for(panel, members, m_pooled, drug_set))
             # the manuscript's own grid, in its own files (see TIER_COLUMNS)
             tiers.extend(_tiers_for(panel, members, m_pooled, drug_set, library,
-                                    tier_pairs, args, pct))
+                                    tier_pairs, args, pct, pct_sized))
             if is_primary_panel:
                 drug_rows.extend(_per_drug(panel, members, m_pooled, strata, drug_set,
                                            library))
@@ -2224,7 +2259,8 @@ def _surface_for(panel, members, m_pooled, drug_set) -> list:
     return surface_rows(panel.name, drug_set, pos, ctl)
 
 
-def _tiers_for(panel, members, m_pooled, drug_set, library, pair_out, args, pct) -> list:
+def _tiers_for(panel, members, m_pooled, drug_set, library, pair_out, args, pct,
+               pct_sized) -> list:
     """The grid for one panel x drug set, on BOTH scales and BOTH counting modes, with the
     shortlist for each selected cell appended to `pair_out`."""
     by_target, by_target_pct = {}, {}
@@ -2232,10 +2268,12 @@ def _tiers_for(panel, members, m_pooled, drug_set, library, pair_out, args, pct)
         for lid, sc in by_id.items():
             if lid in m_pooled:
                 by_target.setdefault(lid, {})[label] = sc
-    for label, by_id in pct.items():
-        for lid, v in by_id.items():
-            if lid in m_pooled:
-                by_target_pct.setdefault(lid, {})[label] = v
+    by_target_sized = {}
+    for src, dest in ((pct, by_target_pct), (pct_sized, by_target_sized)):
+        for label, by_id in src.items():
+            for lid, v in by_id.items():
+                if lid in m_pooled:
+                    dest.setdefault(lid, {})[label] = v
 
     def per_protein(view, best_is_low):
         """One value per protein: the best pocket. Low wins for scores, high for
@@ -2256,6 +2294,8 @@ def _tiers_for(panel, members, m_pooled, drug_set, library, pair_out, args, pct)
         ("score", "protein"): per_protein(by_target, True),
         ("percentile", "target"): by_target_pct,
         ("percentile", "protein"): per_protein(by_target_pct, False),
+        ("percentile_sized", "target"): by_target_sized,
+        ("percentile_sized", "protein"): per_protein(by_target_sized, False),
     }
     protein_of_key = dict(panel.protein_of)
     names = {r["ID"]: r["name"] for r in library}
@@ -2273,7 +2313,7 @@ def _tiers_for(panel, members, m_pooled, drug_set, library, pair_out, args, pct)
                 cell["selected"] = True
                 pair_out.extend(tier_pair_rows(
                     panel.name, drug_set, cell, by_target, by_target_pct,
-                    members, names, protein_of_key))
+                    by_target_sized, members, names, protein_of_key))
             rows.extend(grid)
     return rows
 

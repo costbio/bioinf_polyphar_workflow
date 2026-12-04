@@ -1505,24 +1505,25 @@ def test_a_molecule_passes_a_cell_on_count_of_distinct_keys_below_threshold():
     assert stats.passing_counts(scores, -11.0) == {"a": 0, "b": 0}
 
 
-def test_the_tier_grid_is_written_on_both_scales_and_both_counting_modes(tmp_path):
+def test_the_tier_grid_is_written_on_every_scale_and_both_counting_modes(tmp_path):
     run, _ = _run_folder(tmp_path, two_pockets_for=("P001",))
     _positive_set(run)
     stats.run(RunLayout(run), _args(run), _Progress())
     rows = _rows(run / "08_stats" / stats.TIERS)
     assert rows
     assert {"target", "protein"} == {r["counted_by"] for r in rows}
-    assert {"score", "percentile"} == {r["scale"] for r in rows}
+    assert set(stats.TIER_SCALES) == {r["scale"] for r in rows}
     assert {r["drug_set"] for r in rows} == {"hcc", "ad"}
     n_score = len(stats.SURFACE_THRESHOLDS) * len(stats.SURFACE_MIN_TARGETS)
     n_pct = len(stats.TIER_PERCENTILES) * len(stats.SURFACE_MIN_TARGETS)
     for r in rows:
-        assert int(r["grid_cells"]) == (n_pct if r["scale"] == "percentile" else n_score)
+        assert int(r["grid_cells"]) == (n_pct if r["scale"].startswith("percentile")
+                                        else n_score)
         if r["fisher_p"] != "":
             assert 0.0 <= float(r["fisher_p"]) <= 1.0
             assert float(r["fisher_q_bh"]) >= float(r["fisher_p"]) - 1e-9
     # the protein view can never pass more molecules than the target view at the same cell
-    for scale in ("score", "percentile"):
+    for scale in stats.TIER_SCALES:
         cells = {(r["drug_set"], r["cutoff"], r["min_targets"]) for r in rows
                  if r["scale"] == scale}
         for key in cells:
@@ -1577,12 +1578,15 @@ def test_the_shortlist_names_the_cell_it_came_from_and_carries_both_scales(tmp_p
     stats.run(RunLayout(run), _args(run), _Progress())
     pairs = _rows(run / "08_stats" / stats.TIER_PAIRS)
     assert pairs
-    assert {"score", "percentile"} <= {r["scale"] for r in pairs}
+    assert set(stats.TIER_SCALES) <= {r["scale"] for r in pairs}
     for r in pairs:
         assert r["cutoff"] != "" and r["min_targets"] != "" and r["protein"] != ""
         assert r["score"] != "" and r["percentile"] != ""
+        assert r["percentile_sized"] != ""
         if r["scale"] == "percentile":
             assert float(r["percentile"]) >= float(r["cutoff"])
+        elif r["scale"] == "percentile_sized":
+            assert float(r["percentile_sized"]) >= float(r["cutoff"])
         else:
             assert float(r["score"]) <= float(r["cutoff"])
     assert {r["ID"] for r in pairs if r["in_set"] == "True"} & set(HCC_POSITIVES)
@@ -1598,3 +1602,48 @@ def test_the_preregistered_surface_still_carries_no_p_value(tmp_path):
     assert "fisher" not in header and "odds" not in header
     assert set(header.split(",")) == set(stats.SURFACE_COLUMNS)
     assert "fisher" in (run / "08_stats" / stats.TIERS).read_text().splitlines()[0]
+
+
+def test_the_sized_percentile_ranks_within_a_heavy_atom_stratum():
+    """Each ligand is ranked against ligands of ITS OWN size bin at that pocket, so every
+    bin comes out uniform on [0,1] independently. That is what decorrelates M from size,
+    and it is why a big molecule can no longer occupy the top of every pocket just for
+    being big."""
+    library = [{"ID": str(i), "name": f"L{i}", "heavy_atoms": 10 + i,
+                "rotatable_bonds": 3} for i in range(40)]
+    strata = stats.build_strata(library, None)
+    # scores perfectly confounded with size: bigger is always better on the raw scale
+    scores = {"t1": {r["ID"]: -float(r["heavy_atoms"]) for r in library}}
+    plain = stats.percentile_matrix(scores)["t1"]
+    sized = stats.percentile_matrix_sized(scores, strata)["t1"]
+
+    ha = {r["ID"]: r["heavy_atoms"] for r in library}
+    bins = {lid: strata["bins"][lid][0] for lid in ha}
+    assert len(set(bins.values())) > 1, "the fixture must span more than one size bin"
+
+    # plain percentile IS size here: perfect rank correlation
+    order = sorted(ha, key=lambda i: ha[i])
+    assert [plain[i] for i in order] == sorted(plain[i] for i in order)
+
+    # sized: every bin is the same uniform grid, so the top of a small bin equals the
+    # top of a big bin
+    by_size = {}
+    for b in set(bins.values()):
+        members = [i for i in ha if bins[i] == b]
+        vals = sorted(sized[i] for i in members)
+        n = len(members)
+        assert vals == pytest.approx([(k + 0.5) / n for k in range(n)])
+        by_size.setdefault(n, []).append(max(vals))
+    # bins holding the same number of ligands reach exactly the same top percentile, so
+    # the smallest molecules have as much access to the top slots as the largest
+    for n, tops in by_size.items():
+        assert tops == pytest.approx([tops[0]] * len(tops)), \
+            f"bins of {n} ligands disagree on their top percentile: {tops}"
+
+
+def test_every_percentile_scale_passes_upward_including_the_sized_one():
+    for scale in ("percentile", "percentile_sized"):
+        assert stats.meets(0.99, 0.95, scale) and not stats.meets(0.90, 0.95, scale)
+        assert stats.stringency(0.99, 2, scale) < stats.stringency(0.90, 2, scale)
+    assert stats.meets(-12.0, -10.0, "score") and not stats.meets(-9.0, -10.0, "score")
+    assert stats.stringency(-11, 2, "score") < stats.stringency(-9, 2, "score")
