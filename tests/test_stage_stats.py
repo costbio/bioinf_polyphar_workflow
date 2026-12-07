@@ -1647,3 +1647,50 @@ def test_every_percentile_scale_passes_upward_including_the_sized_one():
         assert stats.stringency(0.99, 2, scale) < stats.stringency(0.90, 2, scale)
     assert stats.meets(-12.0, -10.0, "score") and not stats.meets(-9.0, -10.0, "score")
     assert stats.stringency(-11, 2, "score") < stats.stringency(-9, 2, "score")
+
+
+def test_significant_cells_is_the_handoff_not_one_selected_cell():
+    """REGRESSION. The handoff was collapsed to `select_cell`, whose sort key is
+    (cutoff, -min_targets) -- cutoff dominates, target count is a mere tiebreaker. On a
+    grid where power dies along the target axis that picks the stringent-cutoff /
+    LOW-target corner. In the 2026-12-04 production run it chose min_targets=1 on net2,
+    net3 and Cluster3: "binds one target below the cutoff", which is not polypharmacology.
+
+    The handoff must be the union of BH-significant cells, so a cell requiring many
+    targets contributes even when a 1-target cell is nominally 'more stringent'."""
+    grid = [
+        # the corner select_cell prefers: tightest cutoff, one target
+        {"cutoff": -11.0, "min_targets": 1, "scale": "score",
+         "fisher_q_bh": 0.04, "n_set_passing": 3},
+        # a genuinely multi-target cell, also significant, looser cutoff
+        {"cutoff": -9.5, "min_targets": 10, "scale": "score",
+         "fisher_q_bh": 0.01, "n_set_passing": 6},
+        # significant but no set drug passes -> excluded
+        {"cutoff": -11.0, "min_targets": 50, "scale": "score",
+         "fisher_q_bh": 0.01, "n_set_passing": 0},
+        # not significant -> excluded
+        {"cutoff": -8.0, "min_targets": 3, "scale": "score",
+         "fisher_q_bh": 0.40, "n_set_passing": 9},
+    ]
+    chosen = stats.select_cell(grid, 0.05)
+    assert int(chosen["min_targets"]) == 1, "the defect itself: the 1-target corner wins"
+
+    sig = stats.significant_cells(grid, 0.05)
+    got = {(c["cutoff"], c["min_targets"]) for c in sig}
+    assert got == {(-11.0, 1), (-9.5, 10)}, got
+    assert any(int(c["min_targets"]) >= 10 for c in sig), \
+        "the multi-target cell must reach the handoff; select_cell alone drops it"
+
+
+def test_no_significant_cell_means_an_empty_handoff_not_a_fallback():
+    """The Alzheimer panels have no significant cell at any cutoff or target count
+    (q=1.0 throughout). The handoff must then be EMPTY, stating there is nothing
+    enriched to carry forward, rather than quietly falling back to an arbitrary cell
+    the way select_cell does."""
+    grid = [{"cutoff": -11.0, "min_targets": 1, "scale": "score",
+             "fisher_q_bh": 1.0, "n_set_passing": 2},
+            {"cutoff": -10.5, "min_targets": 5, "scale": "score",
+             "fisher_q_bh": 1.0, "n_set_passing": 1}]
+    assert stats.significant_cells(grid, 0.05) == []
+    assert stats.select_cell(grid, 0.05) is not None, \
+        "select_cell still falls back -- which is why it must not gate the handoff"

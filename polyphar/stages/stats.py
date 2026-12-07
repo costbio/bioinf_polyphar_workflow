@@ -137,8 +137,11 @@ Outputs in 08_stats/
     tiers.csv        the manuscript grid: threshold x min_targets, Fisher-tested
                      against the rest of the library on the SAME panel, both
                      counting modes, BH over the grid, selected cell marked
-    tier_pairs.csv   every (molecule, target) pair of every molecule passing the
-                     selected cell -- the shortlist for literature mining
+    tier_pairs.csv   every (molecule, target) pair of every molecule passing ANY
+                     BH-significant cell -- the shortlist for literature mining.
+                     Each row carries the cutoff/min_targets of the cell that
+                     admitted it, so a pair reads back to its tier. Empty when no
+                     cell is significant.
     surface.csv      the descriptive threshold x min_targets grid (no p-values)
     surface.md       the same grid as a table
     summary.md       what a reader needs to not misread the above
@@ -992,11 +995,17 @@ def tier_rows(panel_name: str, drug_set: str, scale: str, counted_by: str,
 
 def select_cell(rows, alpha: float = 0.05) -> dict:
     """The most stringent SIGNIFICANT cell, else the most stringent cell any set drug
-    passes, else None.
+    passes, else None. Marked as `selected` in tiers.csv FOR REFERENCE ONLY.
+
+    This no longer decides the literature-mining handoff -- `significant_cells` does.
+    Beware of reading `selected` as "the" cell: `stringency` orders on cutoff first and
+    min_targets only as a tiebreaker, so on a grid where power dies fastest along the
+    target axis this walks to the stringent-cutoff / low-target corner. In the
+    2026-12-04 run it chose min_targets=1 on net2, net3 and Cluster3, i.e. "binds one
+    target below the cutoff", which is not a polypharmacology criterion at all.
 
     The 2023 notebook picked its cell by hand (liver subtype 1: min_score -9,
-    min_targets 9) and the choice left no trace in any output. Here the rule is fixed and
-    the chosen row is marked, so which cell the shortlist came from is always on the file."""
+    min_targets 9)."""
     sig = [r for r in rows
            if isinstance(r["fisher_q_bh"], float) and r["fisher_q_bh"] < alpha
            and int(r["n_set_passing"]) > 0]
@@ -1004,6 +1013,22 @@ def select_cell(rows, alpha: float = 0.05) -> dict:
     if not pool:
         return None
     return min(pool, key=lambda r: stringency(r["cutoff"], r["min_targets"], r["scale"]))
+
+
+def significant_cells(rows, alpha: float = 0.05) -> list:
+    """Every BH-significant cell of the grid that at least one set drug passes.
+
+    This -- not `select_cell` -- defines the literature-mining handoff. The tier matrix
+    is the reported analysis; a molecule-target pair is carried forward if it falls in
+    ANY cell the Fisher test calls significant after BH. There is no post-hoc choice of
+    cutoff or target count, so nothing has to be defended beyond "BH-significant tier".
+
+    Returns [] when no cell is significant (the Alzheimer panels). That is deliberate:
+    an empty handoff states there is nothing enriched to carry forward, rather than
+    silently falling back to an arbitrary cell."""
+    return [r for r in rows
+            if isinstance(r["fisher_q_bh"], float) and r["fisher_q_bh"] < alpha
+            and int(r["n_set_passing"]) > 0]
 
 
 def tier_pair_rows(panel_name, drug_set, cell, by_target, by_target_pct,
@@ -2308,11 +2333,19 @@ def _tiers_for(panel, members, m_pooled, drug_set, library, pair_out, args, pct,
             in_set = {lid: v for lid, v in view.items() if lid in members}
             rest = {lid: v for lid, v in view.items() if lid not in members}
             grid = tier_rows(panel.name, drug_set, scale, mode, in_set, rest)
+            # Every BH-significant cell contributes its pairs, not just one chosen cell.
+            # Collapsing the grid to a single cell was a defect: `stringency` ranks on
+            # cutoff first and min_targets only as a tiebreaker, so the pick walked into
+            # the stringent-cutoff / low-target corner and selected cells requiring as
+            # few as ONE target -- which cannot support a polypharmacology claim. The
+            # grid is the analysis; the handoff is its union. `selected` is still marked
+            # for reference but no longer gates the handoff.
             cell = select_cell(grid, alpha)
             if cell is not None:
                 cell["selected"] = True
+            for c in significant_cells(grid, alpha):
                 pair_out.extend(tier_pair_rows(
-                    panel.name, drug_set, cell, by_target, by_target_pct,
+                    panel.name, drug_set, c, by_target, by_target_pct,
                     by_target_sized, members, names, protein_of_key))
             rows.extend(grid)
     return rows
