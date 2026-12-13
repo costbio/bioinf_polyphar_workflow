@@ -102,7 +102,12 @@ for d in a.panels:
     for acc in mn:
         if acc in sym:
             genes[sym[acc]] = acc
-    for r in csv.DictReader(open(f"{d}/08_stats/m_statistic_work.csv")):
+        _work = f"{d}/08_stats/m_statistic_work.csv"
+    if not os.path.isfile(_work):
+        raise SystemExit(
+            f"{_work} is not present: the statistics stage that wrote it was removed "
+            f"from this pipeline, so a fresh run does not produce it.")
+    for r in csv.DictReader(open(_work)):
         drugs.add(r["name"].strip().upper())
 
 gene_list = sorted(genes)[:a.limit_targets] if a.limit_targets else sorted(genes)

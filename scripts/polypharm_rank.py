@@ -145,7 +145,12 @@ def auc_p(pos, neg):
 def load(panel_dir):
     """One panel -> per-molecule hits, sizes, names, and the panel's protein count."""
     ha, name_of = {}, {}
-    for r in csv.DictReader(open(f"{panel_dir}/08_stats/m_statistic_work.csv")):
+    _work = f"{panel_dir}/08_stats/m_statistic_work.csv"
+    if not os.path.isfile(_work):
+        raise SystemExit(
+            f"{_work} is not present: the statistics stage that wrote it was removed "
+            f"from this pipeline, so a fresh run does not produce it.")
+    for r in csv.DictReader(open(_work)):
         try:
             ha[r["ID"]] = int(r["heavy_atoms"])
         except (ValueError, KeyError):

@@ -251,9 +251,17 @@ record must be named in the Methods rather than dropped silently.
 
 ## Size-fair polypharmacology (`scripts/polypharm_rank.py`)
 
-Run of 2026-12-07, all five v2 panels. This section records a negative result about the
-tier grid and the positive result that replaced it. Both are reproducible with
-`scripts/polypharm_rank.py`; nothing here needs a re-dock.
+All five v2 panels. The tier grid is reported here as a size artefact, and the
+size-controlled statistic that replaces it is reported beside it.
+
+`scripts/polypharm_rank.py`, `scripts/make_skim_inputs.py` and
+`scripts/opentargets_annotate.py` read their inputs from `08_stats/`, which the removed
+statistics stage used to write. **A fresh run of this pipeline does not produce
+`08_stats/`, so these three scripts cannot be re-run end to end**; each now says so and
+exits rather than failing on a missing file. Reproducing this section requires either
+restoring a producer for `tiers.csv`, `tier_pairs.csv` and `m_statistic_work.csv`, or
+rewriting the three scripts against the tables the pipeline does still write. Nothing
+here needs a re-dock.
 
 ### The tier-grid enrichment is molecular size
 

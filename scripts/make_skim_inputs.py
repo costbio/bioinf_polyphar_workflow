@@ -94,7 +94,16 @@ def q(r):
         return float("nan")
 
 
-tiers = [r for r in csv.DictReader(open(run / "08_stats" / "tiers.csv"))
+def _stats_table(path):
+    """Open an 08_stats/ table, or say plainly why it is not there."""
+    if not path.is_file():
+        raise SystemExit(
+            f"{path} is not present: the statistics stage that wrote it was removed "
+            f"from this pipeline, so a fresh run does not produce it.")
+    return open(path)
+
+
+tiers = [r for r in csv.DictReader(_stats_table(run / "08_stats" / "tiers.csv"))
          if r["drug_set"] == a.drug_set and r["scale"] == a.scale
          and r["counted_by"] == a.counted_by]
 if not tiers:
@@ -117,7 +126,7 @@ if not sig:
     exploratory = True
 
 cells = {(r["cutoff"], r["min_targets"]) for r in sig}
-pairs = [r for r in csv.DictReader(open(run / "08_stats" / "tier_pairs.csv"))
+pairs = [r for r in csv.DictReader(_stats_table(run / "08_stats" / "tier_pairs.csv"))
          if r["drug_set"] == a.drug_set and r["scale"] == a.scale
          and r["counted_by"] == a.counted_by
          and (r["cutoff"], r["min_targets"]) in cells]
