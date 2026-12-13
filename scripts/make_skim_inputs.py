@@ -127,6 +127,13 @@ if not pairs:
 
 # One row per (drug, gene, uniprot, target); a pair admitted by several cells is kept
 # once, recording how many cells admitted it and the most stringent target count.
+#
+# n_cells counts DISTINCT cells, which is why the admitting cells are accumulated in a
+# set rather than counted row by row. The library holds the same drug NAME under several
+# IDs (stereoisomers and salts: 8 for CYCLOTHIAZIDE, 4 for TRAMADOL), and the key is the
+# name because the C terms are names for literature mining. Incrementing per row
+# therefore counted one cell once per duplicate ID and inflated n_cells up to 8x --
+# net1's top molecule reported 103 of 26 cells.
 drugs, genes, best = {}, set(), {}
 for r in pairs:
     nm = r["name"].strip()
@@ -138,13 +145,16 @@ for r in pairs:
     key = (nm, g, r["protein"], r["target"])
     prev = best.get(key)
     mt = int(r["min_targets"])
+    cell = (r["cutoff"], r["min_targets"])
     if prev is None:
         best[key] = {"score": r["score"], "percentile": r["percentile"],
                      "percentile_sized": r["percentile_sized"],
-                     "in_set": r["in_set"], "n_cells": 1, "max_min_targets": mt}
+                     "in_set": r["in_set"], "cells": {cell}, "max_min_targets": mt}
     else:
-        prev["n_cells"] += 1
+        prev["cells"].add(cell)
         prev["max_min_targets"] = max(prev["max_min_targets"], mt)
+for v in best.values():
+    v["n_cells"] = len(v["cells"])
 
 # Robustness rank: a molecule's score is the best (highest) n_cells among its pairs,
 # tie-broken by how many proteins it reaches and then by its best docking score. This is

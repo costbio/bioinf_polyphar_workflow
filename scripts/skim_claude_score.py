@@ -368,13 +368,107 @@ def _api_schema(schema: dict) -> dict:
     return schema
 
 
-def _check_verdict(v: dict) -> None:
+# --------------------------------------------------- mechanism extension
+#
+# NOT part of skimgpt. skimgpt's `decision` is {supports, refutes,
+# insufficient_evidence}, which conflates two different ways for a chain to
+# fail: the drug does nothing useful through this gene, and the drug's action on
+# this gene would make the disease worse. For a repurposing screen those are
+# opposite findings, and neither the enum nor the -2..+2 score separates them --
+# a confident "this would harm" and a confident "no effect" both land on
+# `refutes` with a negative score.
+#
+# So this adds a SECOND, ORTHOGONAL field rather than widening `decision`.
+# `score`, `score_rationale` and `decision` keep the vendored definitions
+# byte-for-byte, so every verdict stays directly comparable to SKiM-GPT's own
+# output and to rows already scored before this extension existed; crossing the
+# two fields recovers supported-target / supported-anti-target /
+# supported-toxicity / neutral / refuted without breaking that comparability.
+#
+# Disclose in Methods beside the two deviations already listed (Claude as
+# evaluator, no Mistral relevance pre-filter): "the A-B-C schema was extended
+# with one additional enumerated field, `mechanism`, and its rationale; the
+# three fields SKiM-GPT scores on are unchanged."
+MECHANISM_PROPERTIES = {
+    "mechanism": {
+        "type": "string",
+        "enum": ["target", "anti_target", "toxicity", "unclear"],
+        "description": (
+            "Which way the chain runs, independently of how strong the evidence is. "
+            "'target': the drug's action on the gene moves the disease in the TREATING "
+            "direction (e.g. the drug inhibits B, and less B means less disease). "
+            "'anti_target': the drug's action on the gene would WORSEN the disease "
+            "(e.g. the drug inhibits B, but B is protective, or the drug raises a gene "
+            "that drives the disease). 'toxicity': the composed chain runs through a "
+            "harm signal rather than a disease-modifying one -- organ toxicity, "
+            "hepatotoxicity above all for a liver disease, or a contraindication. "
+            "'unclear': the direction of the drug's effect on the gene, or of the "
+            "gene's effect on the disease, is not stated in the abstracts. Choose on "
+            "DIRECTION only -- a well-evidenced anti-target is 'anti_target', and so "
+            "is a weakly-evidenced one; strength belongs in `score` and `decision`."
+        ),
+    },
+    "mechanism_rationale": {
+        "type": "string",
+        "maxLength": 600,
+        "description": (
+            "One or two sentences naming the sign of each leg and citing the PMIDs "
+            "they come from, e.g. 'BC: drug inhibits B (PMID X); AB: B is protective "
+            "in A (PMID Y); so inhibiting B should worsen A -> anti_target.' If "
+            "'unclear', say which leg's sign is missing."
+        ),
+    },
+}
+
+MECHANISM_INSTRUCTIONS = """
+
+######## ADDITIONAL FIELD: mechanism ########
+
+Beyond the three fields above, also return `mechanism` and
+`mechanism_rationale`.
+
+`decision` and `score` say how STRONG the evidence for the therapeutic chain is.
+`mechanism` says which DIRECTION the chain runs, and the two are independent:
+answer it even when `decision` is `refutes` or `insufficient_evidence`, because
+a chain that fails because the drug would worsen the disease is a different
+finding from one that fails because nothing connects.
+
+  target       the drug's action on the gene moves the disease in the treating
+               direction
+  anti_target  the drug's action on the gene would worsen the disease
+  toxicity     the chain runs through a harm signal -- organ toxicity (for a
+               liver disease, hepatotoxicity above all) or a contraindication --
+               rather than through disease modification
+  unclear      the sign of at least one leg is not stated in the abstracts
+
+Walk the two signs explicitly in `mechanism_rationale` and cite the PMIDs. If
+the sign of either leg is absent from the abstracts, answer `unclear` rather
+than inferring it from background knowledge."""
+
+
+def _extend_schema(schema: dict) -> dict:
+    """skimgpt's schema plus the two mechanism fields. Originals untouched."""
+    out = {**schema}
+    out["properties"] = {**schema["properties"], **MECHANISM_PROPERTIES}
+    out["required"] = list(schema["required"]) + ["mechanism", "mechanism_rationale"]
+    return out
+
+
+MECHANISMS = tuple(MECHANISM_PROPERTIES["mechanism"]["enum"])
+
+
+def _check_verdict(v: dict, mechanism: bool = False) -> None:
     """Enforce the constraints stripped from the schema. Raises ValueError."""
     if not -2 <= v["score"] <= 2:
         raise ValueError(f"score {v['score']} outside [-2, 2]")
     rationale = v["score_rationale"]
     if not 1 <= len(rationale) <= 6:
         raise ValueError(f"score_rationale has {len(rationale)} items, want 1-6")
+    if mechanism:
+        if v.get("mechanism") not in MECHANISMS:
+            raise ValueError(f"mechanism {v.get('mechanism')!r} not in {MECHANISMS}")
+        if not v.get("mechanism_rationale", "").strip():
+            raise ValueError("mechanism_rationale is empty")
 
 
 # Opus 5.5 runs safety classifiers that target research biology; benign
@@ -407,7 +501,8 @@ def _create(client, **kw):
             return client.messages.create(**kw)
 
 
-def score_once(client, model: str, effort: str, system: str, prompt: str, schema: dict) -> dict:
+def score_once(client, model: str, effort: str, system: str, prompt: str, schema: dict,
+               mechanism: bool = False) -> dict:
     """One Claude evaluation. Returns the parsed verdict plus call metadata.
 
     The prompt is byte-identical across a row's ITERATIONS, and the abstract
@@ -452,7 +547,7 @@ def score_once(client, model: str, effort: str, system: str, prompt: str, schema
         raise RuntimeError(f"whole fallback chain refused (category={cat})")
     text = next(b.text for b in resp.content if b.type == "text")
     verdict = json.loads(text)
-    _check_verdict(verdict)
+    _check_verdict(verdict, mechanism=mechanism)
     iterations = getattr(resp.usage, "iterations", None) or []
     fallback_ran = any(getattr(e, "type", None) == "fallback_message" for e in iterations)
     verdict["_meta"] = {
@@ -518,13 +613,19 @@ def evaluate_row(client, row: dict, args) -> dict:
 
     prompt = pl.skim_with_gpt(b_term, a_term, hypothesis, consolidated, c_term)
     system = pl.skim_with_gpt_abc_system_instructions()
-    schema = _api_schema(pl.skim_with_gpt_abc_json_schema())
+    schema = pl.skim_with_gpt_abc_json_schema()
+    if args.mechanism:
+        # Appended, so the vendored prompt stays the byte-identical prefix.
+        prompt = prompt + MECHANISM_INSTRUCTIONS
+        schema = _extend_schema(schema)
+    schema = _api_schema(schema)
 
     record["hypothesis"] = hypothesis
     record["iterations"] = []
     for i in range(ITERATIONS):
         try:
-            record["iterations"].append(score_once(client, args.model, args.effort, system, prompt, schema))
+            record["iterations"].append(score_once(client, args.model, args.effort, system,
+                                                   prompt, schema, mechanism=args.mechanism))
         except FatalAPIError:
             raise
         except Exception as exc:  # noqa: BLE001 - one bad iteration must not kill the row
@@ -540,8 +641,14 @@ def evaluate_row(client, row: dict, args) -> dict:
         decisions = [it["decision"] for it in record["iterations"] if "decision" in it]
         record["decisions"] = decisions
         record["consensus_decision"] = max(set(decisions), key=decisions.count)
+        extra = ""
+        if args.mechanism:
+            mechs = [it["mechanism"] for it in record["iterations"] if "mechanism" in it]
+            record["mechanisms"] = mechs
+            record["consensus_mechanism"] = max(set(mechs), key=mechs.count) if mechs else None
+            extra = f"/{record['consensus_mechanism']}"
         log(f"  {key}: scores={scores} -> {record['mean_score']:+.2f} "
-            f"({record['consensus_decision']}) | AB={len(ab_pmids)} BC={len(bc_pmids)}")
+            f"({record['consensus_decision']}{extra}) | AB={len(ab_pmids)} BC={len(bc_pmids)}")
     else:
         record["status"] = "incomplete_iterations"
         record["n_succeeded"] = len(scores)
@@ -559,6 +666,10 @@ def main() -> int:
     ap.add_argument("--p-max", type=float, default=0.05, help="keep rows with p value <= this (default 0.05)")
     ap.add_argument("--model", default="claude-opus-5-5")
     ap.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"])
+    ap.add_argument("--mechanism", action=argparse.BooleanOptionalAction, default=True,
+                    help="also ask for the `mechanism` field -- target / anti_target / "
+                         "toxicity / unclear, orthogonal to `decision` (default on; "
+                         "--no-mechanism for the unextended skimgpt schema)")
     ap.add_argument("--workers", type=int, default=2,
                     help="rows evaluated concurrently (default 2; raise once rate limits are known)")
     ap.add_argument(
@@ -704,7 +815,17 @@ def main() -> int:
         "iterations": ITERATIONS,
         "skimgpt_commit": SKIMGPT_COMMIT,
         "prompts": "skim_with_gpt / skim_with_gpt_abc_system_instructions / "
-                   "skim_with_gpt_abc_json_schema, vendored verbatim",
+                   "skim_with_gpt_abc_json_schema, vendored verbatim"
+                   + (" PLUS the appended `mechanism` field (see MECHANISM_INSTRUCTIONS); "
+                      "score, score_rationale and decision are unchanged"
+                      if args.mechanism else ""),
+        "schema_extension": {
+            "mechanism": list(MECHANISMS),
+            "note": "Not part of skimgpt. Orthogonal to `decision`: direction of the "
+                    "chain, not strength of evidence. The three vendored fields keep "
+                    "their definitions byte-for-byte, so verdicts stay comparable to "
+                    "SKiM-GPT's own and to rows scored before the extension.",
+        } if args.mechanism else None,
         "pool_source": "Europe PMC REST, ABSTRACT field, SRC:MED",
         "pool_caps": {"most_cited_fetched": TOP_N_ARTICLES_MOST_CITED,
                       "most_recent_fetched": TOP_N_ARTICLES_MOST_RECENT,
