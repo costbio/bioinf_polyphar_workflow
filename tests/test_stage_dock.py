@@ -1102,11 +1102,6 @@ def test_run_stops_cleanly_before_dock_on_a_gpu_less_host(gpu_run_folder, monkey
     assert run_stage._gpu_stop(args, "dock") is not None
     assert run_stage._gpu_stop(args, "select") is None
     assert run_stage._gpu_stop(_args(), "dock") is None   # smina needs no GPU
-    # control must NOT be stopped here: its own run() writes the co-crystal library before
-    # it needs an engine, and `dock-export --control` cannot run until that file exists.
-    # Stopping it in preflight deadlocked a GPU-less host -- the export demanded the
-    # library and the only thing that writes it was never allowed to start.
-    assert run_stage._gpu_stop(args, "control") is None
 
     notes = []
     rc = run_stage._run_stages(__import__("polyphar.cli", fromlist=["cli"]), layout, args,
@@ -1803,7 +1798,7 @@ def test_the_engines_own_parse_rejects_are_read_beside_an_empty_filtered_tsv(
     The wrapper never saw it, so it cannot appear in filtered.tsv -- and a draw that lost
     nothing to the wrapper still leaves a header-only tsv behind. `dropped_ligands`
     returned on that empty file and never read the log, so every one of those rejects was
-    "unexplained" and held its target incomplete. On net1's control that was 7 records
+    "unexplained" and held its target incomplete. Measured on net1 that was 7 records
     against all 475 targets, and the stage produced no readouts at all."""
     layout, _ = run_folder
     monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3")
@@ -1826,8 +1821,8 @@ def test_a_parse_reject_does_not_count_against_the_broken_record_cap(run_folder,
     """The cap catches a draw whose OUTPUT went wrong, shown by many ligands missing from
     it. A parse reject is named before docking starts and never attempted, so it says
     nothing about this draw's output and is identical in every draw of the same library.
-    Counting it made a small library undockable at any rate of malformed records: 1% of the
-    control's 33 co-crystal ligands is 1, so its 7 bad records held every target.
+    Counting it made a small library undockable at any rate of malformed records: 1% of a
+    33-record library is 1, so 7 bad records would hold every target.
     Here 3 of 20 is 15%, far past the 1% cap, and must still summarise."""
     layout, _ = run_folder
     monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3,5,7")

@@ -91,8 +91,7 @@ Outputs per target, label = f"{Protein}_{Pocket}":
   Ligand, ID, Pocket, n, score_mean, score_sd, score_se, score_min, score_max). One row per
   ligand; the observation summarised is that ligand's BEST score in each replicate.
 * 07_docking/<label>/poses.sdf -- replicate 0's poses, under the default `--poses first`
-  (`all` adds poses_r<i>.sdf, `none` writes none). Replicate 0's poses are what the
-  control stage's geometric readouts read.
+  (`all` adds poses_r<i>.sdf, `none` writes none).
 
 The raw per-replicate records (<label>/replicates/r<i>.sdf) are kept: they cost little,
 they let any other summary be recomputed without re-docking, and they are the only way to
@@ -179,20 +178,17 @@ ENGINES = (ENGINE_SMINA, ENGINE_UNIDOCK)
 # flat across a 5x box range, against ~200 core-seconds on 64 CPU cores for smina. smina
 # stays available with --engine smina as the single-host / development path.
 #
-# `control` inherits this default, and must: its library-percentile readout compares the
-# co-crystal ligand against the PRODUCTION library at the same target, so a control run on
-# a different engine than `dock` compares two score scales (Uni-Dock reads +0.326 kcal/mol
-# less negative than smina) and biases the percentile.
+# The engine is part of the score scale, not a free choice: Uni-Dock reads +0.326 kcal/mol
+# less negative than smina, so scores from the two are not comparable and a run folder
+# should not mix them.
 DEFAULT_ENGINE = ENGINE_UNIDOCK
 
 POSES_NONE, POSES_FIRST, POSES_ALL = "none", "first", "all"
 POSE_POLICIES = (POSES_NONE, POSES_FIRST, POSES_ALL)
-# Replicate 0's poses feed the control stage's redocking RMSD (the gate) and its
-# pose-in-pocket diagnostic -- whether the best-scoring pose is the one the
-# crystallographer saw, and whether it sits in the selected cavity at all, the assumption
-# the pocket-similarity premise rests on. Three replicates x 482 targets x 1,960 ligands
-# of poses is far more than useful, so
-# only r0's are kept by default.
+# Replicate 0's poses are the ones any pose-level inspection reads -- whether the
+# best-scoring pose sits in the selected cavity at all, the assumption the
+# pocket-similarity premise rests on. Three replicates x 482 targets x 1,960 ligands of
+# poses is far more than useful, so only r0's are kept by default.
 DEFAULT_POSES = POSES_FIRST
 
 
@@ -352,9 +348,9 @@ def pocket_box(pocket_pdb, padding: float = DEFAULT_BOX_PADDING):
     The legacy box is the pocket's bare atom extent, which is what the 2023 script used.
     That is a search space the size of the DETECTED pocket, and an engine may not put an
     atom outside it -- so a ligand the pocket-finder under-covers cannot be placed as it
-    was crystallised. On net1's control, 10 of 33 deposited co-crystal ligands have atoms
-    outside their box (overhang up to 5.5 A, median 1.9 A among those), and not one of them
-    redocks successfully: the question was unanswerable, not answered badly.
+    was crystallised. Measured on net1, 10 of 33 deposited co-crystal ligands have atoms
+    outside their box (overhang up to 5.5 A, median 1.9 A among those): for those the
+    question is unanswerable, not answered badly.
 
     Padding is NOT free -- the median box's shortest side is 19.5 A, so 5 A per side is
     about 3.5x the volume at unchanged exhaustiveness, i.e. sparser sampling. The default
@@ -569,10 +565,8 @@ def _positive_int(value: str) -> int:
 def add_engine_options(parser) -> None:
     """The engine's own options, with no ligand set attached to them.
 
-    Split out of `add_arguments` so `polyphar control` -- which runs the SAME engine over
-    its OWN ligand set (the co-crystal ligands) and its own replicate count -- can offer
-    them with byte-identical argparse signatures. `polyphar run` merges the stages'
-    options and REFUSES two stages that define one option differently, so sharing the
+    A single-caller grouping, kept because `polyphar run` merges the stages' options and
+    REFUSES two stages that define one option differently, so sharing the
     definition rather than copying it is what keeps `run` working."""
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED,
                         help=f"BASE seed; replicate i runs with base + i and records it "
@@ -805,9 +799,9 @@ def _library_is_prepared(layout, args, lib: Path) -> bool:
     Methods can say which library produced the scores without path archaeology).
 
     False -- not an error -- when the source library named by --library is not there at
-    all: a caller that supplied its own library (`run(..., library=...)`, `polyphar
-    control`) need not have e-Drug3D in the run folder, and the honest answer for a
-    hand-supplied library is "no, the `ligands` stage did not prepare this"."""
+    all: a `--library` path outside `<run>/inputs` need not have e-Drug3D in the run
+    folder, and the honest answer there is "no, the `ligands` stage did not prepare
+    this"."""
     from polyphar.stages.ligands import prepared_library
 
     try:
@@ -1517,9 +1511,9 @@ def _check_replicate(layout, t: Target, u: Unit, library):
         # as many ligands missing from it. A parse reject is not that: the engine names it
         # before docking starts and never attempts it, so it says nothing about this draw's
         # output and is identical in every draw of the same library. Counting it here made
-        # a small library undockable at any rate of malformed records -- 1% of the control's
-        # 33 co-crystal ligands is 1, so its 7 unparseable records held all 475 targets
-        # incomplete and the control produced no readouts at all.
+        # a small library undockable at any rate of malformed records -- 1% of a 33-record
+        # library is 1, so 7 unparseable records would hold all 475 targets incomplete and
+        # the stage would produce no readouts at all.
         counted = [i for i in missing if dropped.get(str(i)) != PARSE_REJECT]
         cap = max(1, math.ceil(len(library) * MAX_EXCLUDED_FRACTION))
         if len(counted) > cap:
@@ -1779,19 +1773,16 @@ def _recorded_engine(layout) -> str | None:
     return str(engine) if engine and engine != "unavailable" else None
 
 
-def units(layout, args, library: Path | None = None):
+def units(layout, args):
     """Ligands still to draw: n_ligands for every (target, replicate) that is not done
     (0 when the stage finished on exactly these inputs). A done replicate is never counted:
     it is not re-run.
 
-    `library`, when given, is docked AS GIVEN: `_library_path` is not consulted, so the
-    `ligands` stage's prepared e-Drug3D is never substituted for it and no "docking the
-    UNPREPARED library" warning is raised. It is for a caller that supplies its own ligand
-    set -- `polyphar control`, which redocks co-crystal ligands -- and writes elsewhere
-    (see polyphar.stages.control.ControlLayout)."""
+    The library is always the one `_library_path` resolves from the run folder and
+    `--library`."""
     from polyphar.common import WorkUnits
 
-    lib = Path(library) if library is not None else _library_path(layout, args, copy=False)
+    lib = _library_path(layout, args, copy=False)
     engine = engine_version(layout, args)
     plan = _plan(layout, args, lib, engine)
     policy = str(getattr(args, "poses", None) or DEFAULT_POSES)
@@ -1878,8 +1869,7 @@ def plan_discards(layout, plan: _Plan) -> list[tuple[Unit, str | None]]:
 
 
 def run(layout, args, progress, execute: bool = True, discard_baseline: int | None = None,
-        extra_counts: dict | None = None, extra_manifest: dict | None = None,
-        library: Path | None = None) -> dict:
+        extra_counts: dict | None = None, extra_manifest: dict | None = None) -> dict:
     """Plan, run the outstanding units (unless execute is False: `dock-merge` only folds
     in results produced elsewhere) and merge.
 
@@ -1887,14 +1877,11 @@ def run(layout, args, progress, execute: bool = True, discard_baseline: int | No
     against; `dock-merge` takes it BEFORE it imports (importing is what discards there),
     so the merge's own discards are not under-reported as 0. `extra_counts` /
     `extra_manifest` let `dock-merge` record that a merge happened -- which bundle, how
-    many units, which engine actually drew them -- in the manifest this function writes.
-
-    `library` overrides the library to dock; see `units`."""
+    many units, which engine actually drew them -- in the manifest this function writes."""
     from polyphar.common import append_failure, sha256_file, write_manifest
     from polyphar.pool import run_pool as _run_pool
 
-    lib = Path(library) if library is not None else _library_path(layout, args,
-                                                                  progress=progress)
+    lib = _library_path(layout, args, progress=progress)
     if execute:
         # fail fast and with guidance, before any planning or receptor preparation: a
         # GPU-less host cannot run `--engine unidock` at all.
@@ -2151,51 +2138,6 @@ class BundleLayout:
     @property
     def docking(self) -> Path:
         return self.bundle / "results"
-
-
-CONTROL_FLAG_HELP = (
-    "operate on the CONTROL docking (08_control/docking/) and the co-crystal library "
-    "instead of the production panel. `polyphar control` writes that library and then "
-    "stops on a host with no GPU; this exports its units, and `dock-merge --control` "
-    "folds them back so a second `polyphar control` finds them recorded and goes on to "
-    "the readouts")
-
-
-def control_view(layout, args):
-    """(layout, library) for `--control`, else the pair given.
-
-    `control` owns no docking code: it calls dock.run() with a ControlLayout -- a RunLayout
-    whose `docking` points at 08_control/docking -- and the co-crystal SDF as `library`.
-    Export and merge therefore need exactly that same substitution and nothing else, which
-    is why there is no control-export/control-worker/control-merge triple. The worker needs
-    no change at all: a bundle is self-contained.
-
-    The replicate count is part of that substitution. `control` draws
-    `control.DEFAULT_REPLICATES` (1) because it asks whether a score means anything, not
-    how much it jitters, and it reads replicate 0 alone (`--poses first`). Export and merge
-    build their own parsers from `dock.add_arguments`, so before this they silently used
-    dock's 3: `dock-export --control` planned 3x the units the stage would ever read, and
-    `dock-merge --control` then called every target incomplete until all three existed. On
-    net1 that was 1425 units instead of 475 -- two thirds of a multi-hour GPU budget spent
-    on draws nothing reads. Those two parsers default `replicates` to None so an explicit
-    `--replicates` still wins; None here means "whatever this view's stage uses".
-    """
-    if getattr(args, "replicates", DEFAULT_REPLICATES) is None:
-        from polyphar.stages import control as control_stage
-        args.replicates = (control_stage.DEFAULT_REPLICATES
-                           if getattr(args, "control", False) else DEFAULT_REPLICATES)
-    if not getattr(args, "control", False):
-        return layout, None
-    from polyphar.stages import control as control_stage
-
-    lib = control_stage.library_path(layout)
-    if not lib.is_file():
-        raise FileNotFoundError(
-            f"{lib} does not exist. `polyphar dock-export --control` exports the control's "
-            f"co-crystal docking, and that library is written by `polyphar control`. Run "
-            f"`polyphar control` first: it labels the panel's targets, writes the library, "
-            f"and stops when it cannot reach an engine host.")
-    return control_stage.ControlLayout(layout.run_dir), lib
 
 
 def _whole_targets(todo, max_units: int):
@@ -2602,12 +2544,8 @@ def _carry_discards(bundle, layout) -> None:
         fh.write("\n".join(rows) + "\n")
 
 
-def plan_for(layout, args, engine: str | None = None, library=None):
-    """(plan, library path, engine version) for the bundle subcommands.
-
-    `library` overrides the run's own library, for `--control`: the control docks the
-    co-crystal SDF rather than the production panel's library, and the unit keys must be
-    planned against the library that will actually be docked."""
-    lib = Path(library) if library is not None else _library_path(layout, args, copy=False)
-    engine = engine or engine_version(layout, args)
+def plan_for(layout, args):
+    """(plan, library path, engine version) for the bundle subcommands."""
+    lib = _library_path(layout, args, copy=False)
+    engine = engine_version(layout, args)
     return _plan(layout, args, lib, engine), lib, engine

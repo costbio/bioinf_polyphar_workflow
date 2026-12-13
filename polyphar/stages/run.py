@@ -1,9 +1,7 @@
 """`polyphar run`: the stages ids -> uniprot -> structures -> fix -> pockets -> annotate ->
-select -> similarity -> ligands -> dock in order, and `control` after them on request (or
-the contiguous range --from .. --to; benchmark.ORDER is the authority and ends at control,
-but --to defaults to **dock**, because the control needs an engine host of its own and is
-asked for explicitly). Each stage runs through the same ETA gate as its single-stage
-subcommand (cli.gate): exact units, ETA printed and notified before the first unit,
+select -> similarity -> ligands -> dock in order (or the contiguous range --from .. --to;
+benchmark.ORDER is the authority). Each stage runs through the same ETA gate as its
+single-stage subcommand (cli.gate): exact units, ETA printed and notified before the first unit,
 milestone progress, done / FAILED.
 
 * `run` accepts the union of the stages' own options (built from each stage's
@@ -74,9 +72,7 @@ EXIT_STOPPED = 1
 EXIT_INCOMPLETE = 4
 SKIPPED = "skipped (done)"
 DEFAULT_MAX_FAILED_FRACTION = 0.2
-# `control` is a real pipeline stage and stays in benchmark.ORDER, but it is not in the
-# default range: see --to in add_arguments.
-DEFAULT_TO_STAGE = "dock"
+DEFAULT_TO_STAGE = ORDER[-1]
 FRACTION_STAGES = ("structures", "fix", "pockets")
 
 
@@ -137,15 +133,9 @@ def add_arguments(parser) -> None:
     parser.add_argument("--from", dest="from_stage", choices=ORDER, default=ORDER[0],
                         metavar="STAGE", help=f"first stage (default {ORDER[0]}); one of "
                                               f"{', '.join(ORDER)}")
-    # NOT ORDER[-1]. The control redocks its own ligand set through the engine, which is
-    # a GPU budget of its own and a question the everyday run is not asking; making the
-    # everyday command take it on inverts the cost asymmetry. Same shape as _gpu_stop:
-    # finish what is possible, stop cleanly. `--to control` and `--from control` still
-    # work.
     parser.add_argument("--to", dest="to_stage", choices=ORDER, default=DEFAULT_TO_STAGE,
-                        metavar="STAGE",
-                        help=f"last stage (default {DEFAULT_TO_STAGE}; pass --to control "
-                             f"to include the positive control)")
+                        metavar="STAGE", help=f"last stage (default {DEFAULT_TO_STAGE}); "
+                                              f"one of {', '.join(ORDER)}")
     parser.add_argument("--max-failed-fraction", type=_fraction,
                         default=DEFAULT_MAX_FAILED_FRACTION, metavar="F",
                         help="stop the run when structures, fix or pockets fails more than "
@@ -396,13 +386,12 @@ def preflight_problems(layout, args, stages) -> list[str]:
             rdkit = ligands.rdkit_problem()
             if rdkit and (source is None or ligands._finished(layout, source) is None):
                 problems.append(f"ligands: {rdkit}")
-    if {"dock", "control"} & set(stages):
+    if "dock" in stages:
         from polyphar.stages import dock
         from polyphar.stages import dock_unidock as unidock
 
         # engine-aware: demanding smina from a Uni-Dock run would stop a perfectly good
-        # GPU host that has no CPU engine at all. `control` is in here because it runs the
-        # same engine over its own ligand set (polyphar.stages.control).
+        # GPU host that has no CPU engine at all.
         if dock.engine_name(args) == dock.ENGINE_UNIDOCK:
             # a GPU-less host is NOT a preflight failure: `run` does everything up to dock
             # and stops cleanly there (see _gpu_stop). What IS a failure is a GPU host
@@ -478,14 +467,7 @@ def _gpu_stop(args, name: str) -> str | None:
 
     `--engine unidock` needs a CUDA GPU, and POSEIDON -- the host the run folders live on
     -- has none. Everything up to dock is still worth doing there, so the run completes it
-    and stops at dock with the export/worker/merge instructions, rather than failing.
-
-    `control` is NOT stopped here, even though it docks too. Its own run() writes the
-    co-crystal library BEFORE it needs an engine, then catches `require_engine_host` and
-    returns `prepared_only` with the dock-export --control guidance (control.py). Stopping
-    it in preflight ran that branch out of reach: the library was never written, and
-    `dock-export --control` then refused for want of the very file this stage produces --
-    a deadlock with no way in on a GPU-less host. Let the stage run and stop itself."""
+    and stops at dock with the export/worker/merge instructions, rather than failing."""
     if name != "dock":
         return None
     from polyphar.stages import dock
@@ -555,14 +537,10 @@ def _run_stages(cli, layout, args, stages, ids_given, notifier) -> int:
     if gpu_stop is not None:
         name, stop = gpu_stop
         print(f"{name}: {stop}", flush=True)
-        # The note leads the Pushover notification, so it has to be the advice that
-        # applies to THIS stage: `control` has no export/worker/merge split (there is no
-        # `polyphar control-export`), and telling its reader to run one contradicts the
-        # line printed immediately above it.
-        note = (f"stopped before {name}: run dock-export / dock-worker / dock-merge to "
-                f"finish" if name == "dock" else
-                f"stopped before {name}: rerun `polyphar {name}` on a GPU host against "
-                f"this run folder, or use --engine smina")
+        # The note leads the Pushover notification. `_gpu_stop` only ever fires for
+        # `dock`, so the advice is dock's export/worker/merge split.
+        note = ("stopped before dock: run dock-export / dock-worker / dock-merge "
+                "to finish")
         _finish(layout, rows, notifier,
                 f"run stopped before {name}: this host has no GPU", priority=1, note=note)
         return EXIT_INCOMPLETE

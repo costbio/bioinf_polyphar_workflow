@@ -116,8 +116,7 @@ def test_runs_all_stages_in_order_through_the_gate(fake, capsys):
     (fake.run / "inputs").mkdir()
     (fake.run / "inputs" / "ids.txt").write_text("P25815\n")
     assert _main(fake, "--txt", "inputs/ids.txt", "--engine", "smina") == 0
-    # --to defaults to `dock`, not ORDER[-1]: `control` needs a docking run of its own,
-    # so it is not in the default range
+    # --to defaults to the last stage in ORDER.
     assert _runs(fake.events) == list(DEFAULT_RANGE)
     # per stage: units -> "<stage> starting" notification -> run (the single-stage gate)
     for name in DEFAULT_RANGE:

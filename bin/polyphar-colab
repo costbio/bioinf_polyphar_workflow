@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Host wrapper: one docking round trip on a Colab Pro+ GPU, end to end.
 #
-#   bin/polyphar-colab [--max-units N] [--session NAME] [--gpu L4] [--control] [--keep]
-#   COLAB_SESSION / COLAB_GPU set the same two, so `polyphar-docker dock` can reach them
+# Google Colab is the DEFAULT GPU for the dock stage: on a host with no CUDA GPU,
+# `polyphar-docker dock` routes here automatically rather than failing.
+#
+#   bin/polyphar-colab [--max-units N] [--session NAME] [--gpu L4] [--keep]
 #                      [--library PATH]
+#   COLAB_SESSION / COLAB_GPU set the first two, so `polyphar-docker dock` can reach them
 #
 # Does, in order: dock-export here -> create/reuse a Colab session -> upload the bundle
 # and the Pushover credentials -> install the engine -> launch the detached worker -> poll
@@ -48,7 +51,7 @@ max_units="${POLYPHAR_MAX_UNITS:-200}"
 # total is the same, the burn rate multiplies. Without it every run folder would reuse the
 # session called "dock" -- the second would re-attach to the first one's VM, find a worker
 # already running and refuse.
-session="${COLAB_SESSION:-dock}"; gpu="${COLAB_GPU:-L4}"; control=""
+session="${COLAB_SESSION:-dock}"; gpu="${COLAB_GPU:-L4}"
 # POLYPHAR_COLAB_KEEP: leave the session up at the end. Several run folders docked one
 # after another (the seven subtype tests, or a night of subtypes) otherwise pay the
 # engine install -- micromamba, Uni-Dock, the pinned polyphar -- once per bundle instead
@@ -79,10 +82,12 @@ while [ $# -gt 0 ]; do
         --max-units) max_units="$2"; shift 2 ;;
         --session)   session="$2";   shift 2 ;;
         --gpu)       gpu="$2";       shift 2 ;;
-        --control)   control="--control"; shift ;;
         --keep)      keep="1"; shift ;;
         --library)   library="$2"; shift 2 ;;
-        -h|--help)   sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        # the whole leading comment block, however long it grows: addressing it by
+        # line number silently truncated --help when the header gained three lines.
+        -h|--help)   awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' \
+                         "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "polyphar-colab: unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -275,7 +280,6 @@ fi
 # A second bundle exported before the first is merged contains the SAME units: both get
 # worked and the second merge's draws are discarded, with the GPU time already spent.
 export_root="$run_dir/07_docking/export"
-[ -n "$control" ] && export_root="$run_dir/08_control/docking/export"
 # An unmerged bundle is either a run still working on Colab (this wrapper lost its
 # terminal, the detached worker did not) or one whose merge failed. Re-running RE-ATTACHES
 # to the first: if the session is alive and holds this very bundle, skip straight to
@@ -338,7 +342,7 @@ if [ -z "$attach" ] && [ -z "$merge_only" ]; then
     name="$(date +%Y%m%dT%H%M%S)"
     rel="${export_root#$run_dir/}/$name"
     say "dock-export -> $rel"
-    "$here/polyphar-docker" dock-export --bundle "$rel" $control \
+    "$here/polyphar-docker" dock-export --bundle "$rel" \
         ${library:+--library "$library"} ${dock_args[@]+"${dock_args[@]}"} \
         ${max_units:+--max-units "$max_units"} --engine-version "$engine_version"
 
@@ -549,7 +553,7 @@ fi
 
 say "dock-merge ($(local_count) unit(s) held here)"
 merge_rc=0
-"$here/polyphar-docker" dock-merge --bundle "$rel" $control \
+"$here/polyphar-docker" dock-merge --bundle "$rel" \
     ${library:+--library "$library"} ${dock_args[@]+"${dock_args[@]}"} || merge_rc=$?
 
 # exit 3 is `incomplete_targets`, which is the NORMAL state until the last bundle lands:
@@ -567,8 +571,8 @@ case "$merge_rc" in
     3) mark_merged; say "merged; work still outstanding (exit 3 from dock-merge)" ;;
     # the backticks here MUST stay escaped: unescaped, bash command-substitutes them and
     # the failure message tries to RUN the command it is quoting. It surfaced as
-    # "polyphar-docker: command not found" on a failed control merge, which is only
-    # harmless because the wrapper is not on PATH -- where it is, a failed merge would
+    # "polyphar-docker: command not found" on a failed merge, which is only harmless
+    # because the wrapper is not on PATH -- where it is, a failed merge would
     # quietly re-run a merge from inside its own error handler.
     *) die "dock-merge failed (exit $merge_rc). The bundle is kept at $rel; results are in
      $bundle/results. Fix the cause and re-run \`polyphar-docker dock-merge --bundle $rel\`." ;;

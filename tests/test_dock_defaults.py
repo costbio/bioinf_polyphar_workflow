@@ -7,20 +7,18 @@ import re
 from polyphar.stages import dock
 
 
-def test_the_default_engine_is_unidock_and_control_inherits_it():
+def test_the_default_engine_is_unidock_everywhere_it_is_offered():
     """Uni-Dock on a GPU is the production route; smina is opt-in with --engine smina.
 
-    `control` must inherit the same default. Its library-percentile readout scores the
-    co-crystal ligand against the PRODUCTION library at the same target, so a control run
-    on a different engine than `dock` compares two score scales -- Uni-Dock reads
-    +0.326 kcal/mol less negative than smina (measured, n=580, rho=0.951) -- and biases
-    the percentile without saying so.
+    Every stage that offers the engine flag must carry the same default: scores from the
+    two engines are not comparable -- Uni-Dock reads +0.326 kcal/mol less negative than
+    smina (measured, n=580, rho=0.951) -- so a run folder must not mix them.
     """
     from polyphar.cli import build_parser
 
     assert dock.DEFAULT_ENGINE == dock.ENGINE_UNIDOCK
 
-    for stage in ("dock", "dock-export", "control"):
+    for stage in ("dock", "dock-export"):
         args = build_parser().parse_args([stage, "--run-dir", "/tmp/x"]
                                          + (["--bundle", "/tmp/b"] if stage == "dock-export" else []))
         assert dock.engine_name(args) == dock.ENGINE_UNIDOCK, stage
@@ -74,60 +72,6 @@ def test_outstanding_replicates_of_one_target_stay_together_even_when_partly_don
     together."""
     todo = _units(("A", 1), ("A", 2), ("B", 1), ("B", 2))
     assert [repr(u) for u in dock._whole_targets(todo, 3)] == ["A/r1", "A/r2"]
-
-
-def test_control_mode_swaps_the_layout_and_the_library_not_a_separate_stage():
-    """`--control` is a flag on dock-export/dock-merge, not a control-export triple.
-
-    `control` owns no docking code: it calls dock.run() with a ControlLayout (a RunLayout
-    whose `docking` is 08_control/docking) and the co-crystal SDF as `library`. Export and
-    merge need exactly that substitution. dock-worker needs nothing: a bundle is
-    self-contained.
-    """
-    import argparse
-    from pathlib import Path
-
-    from polyphar.common import RunLayout
-    from polyphar.stages import control as control_stage
-
-    run = Path("/tmp/polyphar-control-view-test")
-    layout = RunLayout(run)
-
-    plain, lib = dock.control_view(layout, argparse.Namespace(control=False))
-    assert plain is layout and lib is None
-
-    # without the library, the error names the command that writes it
-    try:
-        dock.control_view(layout, argparse.Namespace(control=True))
-    except FileNotFoundError as exc:
-        assert "polyphar control" in str(exc)
-    else:                                                    # pragma: no cover
-        raise AssertionError("a missing control library must be refused")
-
-    # with it: ControlLayout, and docking redirected away from 07_docking
-    libp = control_stage.library_path(layout)
-    libp.parent.mkdir(parents=True, exist_ok=True)
-    libp.write_text("")
-    try:
-        got, got_lib = dock.control_view(layout, argparse.Namespace(control=True))
-        assert isinstance(got, control_stage.ControlLayout)
-        assert got_lib == libp
-        assert got.docking != layout.docking
-        assert "08_control" in str(got.docking)
-    finally:
-        libp.unlink(missing_ok=True)
-
-
-def test_control_flag_is_on_export_and_merge_but_not_on_the_worker():
-    """The worker runs a bundle and needs no run folder, so it has no --control."""
-    from polyphar.cli import build_parser
-
-    for stage, extra in (("dock-export", []), ("dock-merge", ["--bundle", "/tmp/b"])):
-        a = build_parser().parse_args([stage, "--run-dir", "/tmp/x", "--control"] + extra)
-        assert a.control is True, stage
-
-    worker = build_parser().parse_args(["dock-worker", "--bundle", "/tmp/b"])
-    assert not hasattr(worker, "control") or worker.control is False
 
 
 def test_dock_refuses_a_raw_library_when_ligands_has_not_run_in_a_pipeline_folder(tmp_path):
@@ -194,11 +138,10 @@ def test_export_counts_every_receptor_it_will_prepare_not_just_the_bundles(monke
 # --- the wrapper's stage range must match the CLI's ------------------------------------
 
 def test_the_wrapper_stops_after_dock_like_the_cli_does():
-    """`polyphar run --to` defaults to dock, because the control redocks its own ligand
-    set through the engine and is asked for explicitly. The round-trip split in
-    bin/polyphar-docker used the LAST stage as its default instead, so on a GPU-less host
-    `polyphar-docker run` quietly went further than `polyphar run`: it ran the control
-    unasked. Found by the subtype runs."""
+    """The round-trip split in bin/polyphar-docker must stop at the same stage the CLI
+    does. It once used its own hardcoded last stage instead, so on a GPU-less host
+    `polyphar-docker run` quietly went further than `polyphar run`. Found by the subtype
+    runs."""
     from pathlib import Path
 
     from polyphar.stages.run import DEFAULT_TO_STAGE
@@ -210,7 +153,6 @@ def test_the_wrapper_stops_after_dock_like_the_cli_does():
     assert names[str(index)] == DEFAULT_TO_STAGE, (
         f"the wrapper defaults --to {names[str(index)]}, the CLI defaults to "
         f"{DEFAULT_TO_STAGE}")
-    assert "to=\"$last_index\"" not in text, "the old last-stage default is back"
 
 
 def test_export_reports_progress_in_the_unit_it_announced():

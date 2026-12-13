@@ -92,7 +92,7 @@ stage_index() {
     case "$1" in
         ids) echo 0 ;; uniprot) echo 1 ;; structures) echo 2 ;; fix) echo 3 ;;
         pockets) echo 4 ;; annotate) echo 5 ;; select) echo 6 ;; similarity) echo 7 ;;
-        ligands) echo 8 ;; dock) echo 9 ;; control) echo 10 ;;
+        ligands) echo 8 ;; dock) echo 9 ;;
         *) echo "" ;;
     esac
 }
@@ -100,16 +100,13 @@ stage_name() {   # the reverse of stage_index, for rebuilding a --from/--to rang
     case "$1" in
         0) echo ids ;; 1) echo uniprot ;; 2) echo structures ;; 3) echo fix ;;
         4) echo pockets ;; 5) echo annotate ;; 6) echo select ;; 7) echo similarity ;;
-        8) echo ligands ;; 9) echo dock ;; 10) echo control ;;
+        8) echo ligands ;; 9) echo dock ;;
         *) echo ids ;;
     esac
 }
 pockets_index=4
-last_index=10
-# `polyphar run --to` defaults to DOCK (run.py DEFAULT_TO_STAGE): the control redocks its
-# own ligand set and is asked for explicitly. The round-trip split below has to use the
-# same default, or `polyphar-docker run` on a GPU-less host would quietly go further than
-# `polyphar run` does -- it ran the control unasked.
+# the same default as `polyphar run --to` (run.py DEFAULT_TO_STAGE); kept as a literal
+# because tests/test_dock_defaults.py reads it back out of this file.
 default_to_index=9
 set_stage() {   # $1 = from|to, $2 = stage name
     _i="$(stage_index "$2")"
@@ -148,7 +145,6 @@ done
 # Without this, `polyphar dock` on POSEIDON just fails fast and the user has to know a
 # second command exists.
 want_roundtrip=0
-roundtrip_args=()
 engine="${POLYPHAR_ENGINE:-}"
 # --library has to reach the round trip too. Without it dock-export and dock-merge fall
 # back to the DEFAULT library, so `run --library X` either fails ("not found") or, worse,
@@ -187,10 +183,9 @@ want_worker=0
 want_bench=0
 case "${1:-}" in
     pockets) want_worker=1 ;;
-    dock|control)
+    dock)
         if [ "$have_gpu" = 0 ] && [ "$dry_run" = 0 ] && [ "${engine:-unidock}" = unidock ]; then
             want_roundtrip=1
-            [ "${1:-}" = control ] && roundtrip_args+=(--control)
         fi
         ;;
     benchmark) want_bench=1 ;;
@@ -239,7 +234,7 @@ done
 # `run` is split around dock: the stages before it run in the container, the round trip
 # happens on the host, then the stages after it run in the container. The ranges are built
 # from the `from`/`to` the case block already parsed, so `run --from dock` does not try to
-# run a backwards range and `run --to dock` does not carry on into control.
+# run a backwards range.
 if [ "$want_roundtrip" = 1 ]; then
     # everything the user passed except the range flags: the split rebuilds those
     passthru=()
@@ -265,39 +260,12 @@ if [ "$want_roundtrip" = 1 ]; then
         case "$rt_rc" in 0|3|4) rt_rc=0 ;; *) exit "$rt_rc" ;; esac
     fi
 
-    # `control` exports a library that does not exist until the stage itself writes it, so
-    # the round trip cannot be the first thing that runs. The in-container pass labels the
-    # panel, writes inputs/control_cocrystal_ligands.sdf and stops at the missing engine
-    # (control.py `prepared_only`) -- which is exactly the input dock-export --control
-    # needs. Without this, bare `control` on a GPU-less host deadlocked: the export
-    # demanded the file and nothing was ever allowed to produce it.
-    if [ "${1:-}" = control ]; then
-        echo "== control: labelling the panel and writing the co-crystal library (in the container)"
-        POLYPHAR_RUN_DIR="$run_dir" "$0" run --from control --to control \
-            "${passthru[@]}" || rt_rc=$?
-        case "$rt_rc" in 0|3|4) rt_rc=0 ;; *) exit "$rt_rc" ;; esac
-    fi
-
     echo "== dock: no local GPU, so the work goes to the GPU host and comes back"
-    POLYPHAR_RUN_DIR="$run_dir" "$colab" "${roundtrip_args[@]}" \
+    POLYPHAR_RUN_DIR="$run_dir" "$colab" \
         ${library:+--library "$library"} \
         ${dock_pass[@]+-- "${dock_pass[@]}"} || exit $?
 
-    # the units are recorded now, so the same stage goes straight to the readouts and
-    # writes inputs/positive_control.json -- the second `$POLYPHAR control` of the runbook,
-    # which bare `control` previously never reached either.
-    if [ "${1:-}" = control ]; then
-        echo "== control: computing the readouts (in the container)"
-        POLYPHAR_RUN_DIR="$run_dir" "$0" run --from control --to control "${passthru[@]}"
-        exit $?
-    fi
-
-    if [ "${1:-}" = run ] && [ "${to:-$default_to_index}" -gt "$dock_i" ]; then
-        echo "== stages after dock (in the container)"
-        POLYPHAR_RUN_DIR="$run_dir" "$0" run --from control \
-            --to "$(stage_name "${to:-$default_to_index}")" "${passthru[@]}"
-        exit $?
-    fi
+    # `dock` is the last stage, so nothing follows the round trip.
     exit 0
 fi
 

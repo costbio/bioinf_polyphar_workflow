@@ -2,13 +2,13 @@
 """Stand-in for smina that writes POSES WITH COORDINATES, which `fake_smina` does not.
 
 `fake_smina` emits an empty V2000 molblock (0 atoms), which is enough for every score-based
-test but not for `polyphar control`'s geometric readouts, which measure where a pose IS.
+test but not for any readout that measures where a pose IS.
 
 Two modes:
 
 * default -- each ligand's pose is four carbons at the centre of the box it was given
-  (--center_x/y/z), i.e. in the pocket. Enough for pose-in-pocket, not for a redocking
-  RMSD: four carbons are not the composition of the input ligand.
+  (--center_x/y/z), i.e. in the pocket. Enough for pose-in-pocket, not for any
+  composition-sensitive check: four carbons are not the composition of the input ligand.
 * $FAKE_POSE_ECHO=1 -- the pose is the INPUT LIGAND'S OWN atom block, displaced by
   $FAKE_POSE_RMSD (default 0) A along x. That is what a real engine returns (the same
   molecule, moved), so it is the only mode in which a redocking RMSD means anything: the
@@ -22,7 +22,7 @@ lining atom, the "pose on a surface patch / at the box edge" case.
 Scores: -9.0 when the receptor path contains $FAKE_POSE_BEST_RECEPTOR, else -1.0, minus
 pose/100 so pose 1 is the best, minus a per-ligand 1e-4 tie-break on the ligand's order in
 the input, so no two ligands tie and a self-rank is well defined. A further -2.0 for the
-ligand IDs in $FAKE_POSE_STRONG_IDS, so a control ligand can be made to beat (or not beat)
+ligand IDs in $FAKE_POSE_STRONG_IDS, so a chosen ligand can be made to beat (or not beat)
 the production library at its own target.
 """
 import os
