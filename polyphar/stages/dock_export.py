@@ -38,10 +38,6 @@ def add_arguments(parser) -> None:
     parser.add_argument("--max-units", type=dock._positive_int, default=None,
                         help="export at most this many (target, replicate) units "
                              "(default: all outstanding ones)")
-    parser.add_argument("--control", action="store_true", help=dock.CONTROL_FLAG_HELP)
-    # None = "this view's own default": dock's 3, or control's 1 when --control
-    # is given. dock.control_view resolves it. An explicit --replicates still wins.
-    parser.set_defaults(replicates=None)
     parser.add_argument("--engine-version", default=None,
                         help="engine version to put in the unit keys when this host has no "
                              "engine binary (e.g. 'Uni-Dock 1.2.0'); without it the local "
@@ -70,8 +66,7 @@ def units(layout, args):
     work is the targets still missing a receptor."""
     from polyphar.common import WorkUnits
 
-    layout, lib = dock.control_view(layout, args)
-    plan, _lib, _engine = dock.plan_for(layout, args, library=lib)
+    plan, _lib, _engine = dock.plan_for(layout, args)
     # Every USABLE target, not just the ones this bundle will carry: prepare_receptors()
     # walks plan.usable, so --max-units caps what is exported, never what is prepared.
     # Counting the bundle's targets instead announced "0 units (no work)" for an export
@@ -81,8 +76,7 @@ def units(layout, args):
 
 
 def run(layout, args, progress) -> dict:
-    layout, control_lib = dock.control_view(layout, args)
-    plan, lib, engine = dock.plan_for(layout, args, library=control_lib)
+    plan, lib, engine = dock.plan_for(layout, args)
     rows: list[tuple[str, str]] = list(plan.missing)
     # the same count units() announced, taken before the work that satisfies it
     todo = sum(1 for t in plan.usable if not dock.receptor_is_prepared(layout, t))

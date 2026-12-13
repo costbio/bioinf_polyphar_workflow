@@ -1,7 +1,7 @@
 # Methods
 
 For the manuscript's Methods section: the parameters, definitions and rules that decide a
-reported number. `README.md` is how to run it; `docs/RUNBOOK.md` is the order to run it in.
+reported number. `README.md` is how to run it.
 
 ## Input proteins
 
@@ -64,7 +64,7 @@ known ligand site only 59 % of the time.
 
 `similarity` runs **after** `select`, on the panel's eligible pockets, and its output is
 descriptive: pocket similarity is applied post hoc to docking results, it does not choose
-targets. Design: `docs/superpowers/specs/2026-11-03-panel-selection-redesign-design.md`.
+targets.
 
 **Pocket-pair filtering.** Pairs sharing an accession, and pairs sharing a **chain stem**,
 are dropped: a chimeric chain that SIFTS maps to two accessions is extracted into both
@@ -121,7 +121,7 @@ prepared library and records `library_prepared` in its manifest, so re-preparing
   atoms. smina additionally pins `--addH 1` (its default, stated explicitly).
 - **Uni-Dock on a GPU is the production engine**; `--engine smina` is the CPU route. The two
   score scales differ (Uni-Dock reads +0.326 kcal/mol less negative, n=580, ρ=0.951), so a
-  run must not mix them — `control` inherits `dock`'s engine for that reason.
+  run must not mix them.
 - **Each ligand's score at a target is the best of three independent draws** (seeds 42-44)
   under Uni-Dock's `balance` preset (exhaustiveness 384, max_step 40). Measured on
   2026-11-06 over 10,483 (target, ligand) pairs: best-of-k had **not** fully converged at
@@ -157,236 +157,345 @@ prepared library and records `library_prepared` in its manifest, so re-preparing
   on. A ligand with fewer draws than its target's best-attested count is dropped, since
   min-of-k improves with k.
 
-## Statistics (`polyphar stats`)
+## Analysis and inference (no `stats` stage)
 
-The last stage tests the study's claim — *approved HCC drugs bind more of the HCC panel, at
-a useful level, than comparable molecules do* — in a comparison where **ligand size and
-pocket generosity cannot produce the result**. Pre-registered in
-`polyphar/data/preregistration.md`, designed in
-`docs/superpowers/specs/2026-11-03-statistics-design.md`. Read the pre-registration before
-changing a parameter.
+**`polyphar` ends at `dock`. There is no statistics stage, no pre-registration and no
+positive-control stage.** Nothing in this pipeline computes a p-value, applies a
+multiple-comparison correction, or writes a verdict, and no stage gates on a control.
+Every readout
+below is produced in the analysis repo (`bioinf_polyphar_analysis`), which reads a finished
+run folder as an input.
 
-- **Within-target percentile.** Every target's ligands are ranked by `score_min`
-  (mid-ranks; more negative = better = percentile near 1), so every target's percentiles
-  have mean 0.5. Pocket generosity is *removed*, not adjusted for.
-- **The statistic** is `M = mean over PROTEINS of (max over that protein's targets of the
-  percentile)` -- per protein, best pocket, so a protein contributing two pockets does not
-  count twice.
-- **Size matching** is quintile bins of heavy-atom count x tertile bins of rotatable-bond
-  count, with the rotatable-bond count taken from `ligands.csv` (the pinned non-standard
-  definition, amides included -- never RDKit's). The edges are computed from the library
-  and written to `08_stats/strata.json` **before any docking score is read**, and compared
-  against the pre-registered ones.
-- **The test** is a one-sided within-stratum label permutation (10,000 draws, seeded):
-  mean `M` over the positive set minus mean `M` over the matched controls.
-- **The pre-registered prediction -- HCC-on-HCC > HCC-on-AD -- is tested, not inferred.**
-  The two primary arms are each tested against *their own* controls, so reading the
-  prediction off "one is significant and the other is not" is the difference-of-significance
-  error. The `contrast` arm is a **paired within-stratum permutation on
-  `M_primary - M_control`** over the ligands carrying an `M` on both panels. It carries no
-  Holm correction. Note also that Holm makes the negative control *harder* to reject, which
-  is backwards for an arm one wants to fail: both its raw and adjusted p are reported and
-  the raw one is named as the honest figure.
-- **Coverage.** A ligand needs `--min-coverage` (0.98) of the panel's proteins **and** of
-  its targets. Both halves matter: at 0.90 an informatively-missing ligand's `M` is biased
-  by up to +0.051, and `E[max of k uniforms] = k/(k+1)` means losing one pocket of a
-  two-pocket protein moves `M` while protein coverage stays 1.000. Positives dropped for
-  coverage are named in `failed.tsv` and `summary.md`.
-- **Stratification removes the BETWEEN-stratum size confound, not the within-stratum one.**
-  A within-stratum heavy-atom imbalance of ~0.6 sd can produce p < 0.05 from size alone.
-  The test is not changed for that; `balance.csv` reports the positives' size against their
-  controls' per stratum, the arm rows carry `balance_sd` / `balance_flag`, and a
-  pre-registered `sensitivity` arm repeats the primary test on heavy-atom **deciles**.
-- **The controls are already other approved drugs of the same size**: e-Drug3D is a
-  library of approved and withdrawn drugs, not a generic screening set. That sentence is
-  written into `results.csv`, `surface.md` and `summary.md` because it is load-bearing.
-- **Replicate spread**: `M` is recomputed from each replicate's raw poses and reported per
-  replicate (`stat_r0..2`). No analytic SE is derived for `M`, and `mean |delta|/sqrt(N)`
-  is not one (`E|X-Y| = 1.128 sigma`).
-- **Arms**: HCC drugs on this panel and HCC drugs on `--control-panel` are the two
-  **primary** tests and are Holm-corrected; `contrast` is the prediction's own test;
-  the targeted / cytotoxic split is a pre-planned subgroup, Holm within its own family;
-  `sensitivity` is the deciles rerun; AD-drug arms are exploratory with `n` on the row.
-  Per-drug elevation (`per_drug.csv`) is exploratory with Benjamini-Hochberg FDR over the
-  resolvable subset.
-- **`surface.csv` / `surface.md`** are the `score_threshold x min_targets` grid,
-  descriptively, with **no p-values**. This is an **allowlist**, not a denylist: only the
-  fields of `stats.SURFACE_COLUMNS` may be written, in the column list or smuggled through
-  a row dict, and any other name is refused whether or not it looks like a p-value (a
-  denylist let `p-value`, `adj.P.Val`, `Pr(>|t|)`, `pFDR` and a Cyrillic `\u0440_value`
-  through). `surface.md` is guarded by the same check.
-- **The positive-control gate.** `inputs/positive_control.json`
-  (`median_self_rank_percentile`, `redock_rmsd_success_fraction`,
-  `library_top_decile_fraction`, all fractions in `[0, 1]`, each with its own `n` and with
-  `panel_targets_scored` / `panel_targets_total`) must show a median self-rank in the top
-  5%, >= 50% of self pairs redocked within 2.0 A, >= 50% of co-crystal ligands in the top
-  decile of the production library at their own target, and >= 98% of the panel scored --
-  each over at least 10 observations, below which the verdict is `unknown` rather than
-  `yes` or `no`. Failing or absent,
-  every primary, subgroup and contrast row is marked uninterpretable -- the pre-registered
-  consequence, enforced in code -- and `summary.md`'s arms table prints `(UNINTERPRETABLE)`
-  beside each p. An out-of-range or non-numeric value is `unknown`, never `yes`.
-- **The pre-registration is pinned by sha256** (`stats.PREREGISTRATION_SHA256`, recorded in
-  every manifest): editing the document fails the test suite until the constant and an
-  `## Amendments` entry are updated together.
+Three things follow, and all three belong in the manuscript's Methods:
 
-### The positive control (`polyphar control`)
+- **No significance test is reported for the docking.** Scores rank candidates. The claim
+  the deleted stage used to test — *approved disease drugs bind more of the disease panel
+  than size-matched comparable molecules do* — is **not made anywhere in this work**. There
+  is no permutation test, no size-matched control set, no within-stratum design.
+- **No pose-accuracy result is reported.** Nothing computes an RMSD anywhere in either
+  repository, and no co-crystal ligand is redocked.
+- **The structural layer is a ranking device, not an affinity estimate.** The receptors are
+  largely AlphaFold models and the engine carries an uncharacterised scale offset against
+  smina (+0.326 kcal/mol, n=580, ρ=0.951), so an absolute score has no anchor.
 
-`stats` enforces a pre-registered gate: a FAILED positive control makes the primary result
-UNINTERPRETABLE rather than reinterpreted, and an ABSENT one is not a pass. `polyphar
-control` is what produces it. The receptors are ~63% AlphaFold models and the engine carries
-an uncharacterised +0.33 kcal/mol offset from smina, so without this nothing anchors a score
-to real binding; the usual anchor (the approved HCC drugs' own targets) is unavailable
-because the subtype gene lists do not contain them.
+### How a score is read
 
-It labels every panel target that is an experimental chain by the drug-like ligand sitting
-in its pocket -- a HETATM residue of 12-60 heavy atoms, not solvent/ion/buffer/glycan/lipid,
-with at least 70% of its heavy atoms within 4.5 A of the pocket lining; the criterion of
-`docs/superpowers/specs/2026-11-03-panel-selection-spikes/rg_calibrate.py` (whose own 687
-is a lower bound -- it derives the chain file by splitting the pocket name on `_res_P`,
-which misses chimeric chains and every DoGSite3 pocket; `control` uses `Receptor_Path`
-instead). One row per PHYSICAL ligand: a ligand filling a pocket and its nested subpocket
-is counted once. Those ligands are extracted from the deposited
-coordinates (Open Babel perceives the bonds; bond order and protonation may differ from the
-depositor's chemistry) and redocked against the WHOLE panel through the same `dock`
-machinery, writing to `08_control/docking/` so `07_docking` is untouched.
+- **Within-target percentile.** Every target's ligands are ranked by `score_min` (mid-ranks;
+  more negative = better = percentile near 1), so every target's percentiles have mean 0.5.
+  Pocket generosity is *removed* by construction, not adjusted for. This is the scale on
+  which candidates are compared across targets.
+- **FQ (fit quality)** is `score_min` divided by a heavy-atom-bin size term. It is a
+  rescaling of the same quantity, not an independent measurement, and the two therefore
+  tell nearly the same story; where they differ it is the size normalisation doing the work.
+  Both are reported.
+- **Replicate spread** (`score_sd`, `score_se`) is a sampling-adequacy diagnostic, never an
+  error bar on affinity, and is never ranked on.
 
-Three gated readouts, all in `08_control/positive_control.json` and installed at
-`inputs/positive_control.json`, which is where `stats` reads them:
+### The anchor: drugs against their own annotated targets (`analysis/primary_targets.py`)
 
-| readout | what it says | pass | min n |
-|---|---|---|---|
-| `median_self_rank_percentile` | where a ligand's own pocket ranks among the whole panel (chance 0.5) | <= 0.05 | 10 |
-| `redock_rmsd_success_fraction` | share of self pairs whose best replicate-0 pose is within 2.0 A of the deposited coordinates (symmetry-insensitive, in place) | >= 0.50 | 10 |
-| `library_top_decile_fraction` | share of co-crystal ligands in the top decile of the PRODUCTION library at their own target -- the axis `M` is built on | >= 0.50 | 10 |
-| `panel_targets_scored / panel_targets_total` | how much of the panel carried a score at all | >= 0.98 | - |
+This replaces the deleted gate, and it is the only calibration the work claims.
 
-`pose_in_pocket_fraction` is still reported, **descriptively, and gates nothing**: the
-docking box is the pocket's own unpadded lining bounding box and the engine keeps the
-ligand inside it, so random non-clashing centroids in that box pass ~79% against ~85% for
-true deposited poses -- the old `>= 0.70` gate sat below its own null. RMSD <= 2 A has a
-null of 0.0% on the same random placements.
+The question it settles, before either analysis arm can be read: the approved disease drugs
+have annotated mechanism targets (Open Targets). **Are those targets in the subtype panels
+at all, and where they are, does the docking put the drug near the top of the library
+against its own target?** The distinction is load-bearing, because "we did not recover
+sorafenib's targets" has two incompatible meanings:
 
-Expect about **24** labelled ligands on a 482-target panel, not 687: only panel pockets can
-have a self-rank, and the measured label rate on panel-style pockets is 13.5%.
+- **the target was never docked** — the panels are built from subtype-differential disease
+  modules, not from the druggable proteome, so a receptor tyrosine kinase can be absent from
+  every panel. Nothing was missed; there was nothing to miss.
+- **the target was docked and the drug did not stand out** — a real miss, and evidence
+  about the docking.
 
-The JSON also carries `source`, each readout's `n` and the caveat, because the numbers get
-quoted by people who did not read the code:
+Only the second is a limitation of the method, and the two are not separable without this
+table. Every row carries a `verdict` naming which case it is.
 
-> **Sanity check, not an optimisation target.** The home pocket is the **holo** conformation,
-> induced-fit around this very ligand (DoGSiteScorer runs on the pdbfixer structure, i.e. the
-> holo backbone with heterogens stripped), so this is the easiest benchmark in the field and
-> says nothing about cross-docking or about the ~63% of the panel that is AlphaFold. Absence
-> of a co-crystal ligand does NOT mean a pocket is undruggable -- most such structures were
-> solved apo. The label is biased toward LARGE pockets and toward WELL-STUDIED proteins, and
-> "drug-like" overstates it: across 1,142 net2 chains the commonest labelled codes include
-> PSU 49 (pseudouridine), 7PE 22 (a PEG oligomer), NAP 20, FAD 18, ATP 12. And the self-rank
-> is invariant to any monotone transform applied uniformly across targets, **including the
-> +0.33 kcal/mol smina offset, which cancels exactly** -- so it cannot detect the defect its
-> own rationale names.
+- **The readout is a rank, not a cut.** `self_rank_percentile` is the fraction of the
+  library scoring at least as well as this drug against this protein: 0.01 means the drug is
+  in the best 1 % of the library on its own annotated target, 0.5 means it is
+  indistinguishable from a random molecule. A rank is used rather than the FQ hit rule
+  because that rule is tuned for nomination across a whole panel, while the question here is
+  the narrower one of whether the drug beats the library on one known protein. `engaged`
+  reports the no-floor FQ rule beside it so the two can be compared.
+- **Mechanism caveats are declared and filter nothing.** Some annotated mechanisms are not a
+  small molecule binding an apo protein at all — a topoisomerase poison binds the
+  enzyme–DNA cleavage complex, a nucleoside prodrug acts as its phosphorylated metabolite.
+  Docking the parent molecule into the apo structure cannot reproduce those, and invoking
+  that *after* seeing a poor rank would be special pleading. The caveat list is therefore
+  written in advance and attached as a column, excluding no row; a reader can recompute the
+  summary with and without them.
+- **This anchor is invariant to the engine offset.** A self-rank is unchanged by any
+  monotone transform applied uniformly across targets, the +0.326 kcal/mol offset included,
+  so it cannot detect that defect — it answers whether the ranking recovers known biology,
+  not whether the scale is calibrated.
 
-A panel with no labelled pocket writes no JSON at all, and a rerun that can no longer produce
-one deletes the stale file: `stats` must say "unknown: not run" rather than read a pass that
-is no longer true.
+### The disease drug sets are an input, not code
 
-### What the control actually yielded (run of 2026-12-03)
+Building them is clinical-guideline reading (EASL / NCCN / ESMO). With `stats` gone, no
+pipeline stage requires them: `polyphar run` ends at **`dock`**
+(`DEFAULT_TO_STAGE`), and nothing in `polyphar/` reads `positive_sets.csv` any more. The drug sets are
+consumed by the analysis repo, which groups results by `drug_set` (`hcc`, `ad`).
 
-The label rate came in at roughly **half** the 13.5% the section above predicts, and it is
-not uniform across the two diseases. Labelling every panel with the criterion above gives:
-
-| subtype | panel targets | labelled ligands | rate | control |
-|---|---|---|---|---|
-| net1 (HCC) | 475 | 33 (26 usable, below) | 6.9% | run |
-| net3 (HCC) | 210 | 20 | 9.5% | run |
-| net2 (HCC) | 181 | 14 | 7.7% | run |
-| Cluster1 (AD) | 103 | 6 | 5.8% | **not run** |
-| Cluster3 (AD) | 132 | 6 | 4.5% | **not run** |
-| Cluster4 (AD) | 20 | 3 | 15.0% | **not run** |
-| Cluster2 (AD) | 102 | 2 | 2.0% | **not run** |
-
-**The Alzheimer arm has no positive control, and cannot have one from this panel.** All
-three readouts require n >= 10 (`MIN_SELF_RANK_N`, `MIN_REDOCK_N`, `MIN_LIBRARY_N`), and
-every AD subtype labels 2-6. No amount of docking changes that: the floor is checked on the
-count of labelled ligands, not on the scores, so the verdict would be `unknown` before a
-single score was computed. The control docking was therefore not run for Cluster1-4
-(decided 2026-12-03), and every AD result is reported `unknown: ... UNINTERPRETABLE`, which
-is the pre-registered behaviour for an absent control rather than a failure of the gate.
-
-The cause is the same AlphaFold fraction the caveat above names, concentrated: a predicted
-model has no co-crystal ligand to find, and the AD panels carry proportionally more of them
-than the liver panels. This is a property of what has been solved experimentally for these
-proteins, not of the method, and it should not be read as the AD targets being less
-druggable -- most such structures were solved apo.
-
-**Seven of net1's 33 ligands were excluded by a defect in our own SDF writer.**
-`write_control_library` emits a quaternary nitrogen without its formal charge, which is
-legal as `N+` and illegal as neutral N, so RDKit refuses to sanitise the record and Uni-Dock
-skips it on every target:
-
-    [WARNING] ligand .../Q9Y5W5_2YGN_A_P_1_PCF_A1179.sdf idx 0 is invalid mol
-    [ERROR]   Could not sanitize molecule ending on line 104
-    [ERROR]   Explicit valence for atom # 0 N, 4, is greater than permitted
-
-The affected records are `Q9Y5W5_2YGN_A_P_1_PCF_A1179`, `Q9Y5W5_2YGQ_A_P_1_PCF_A1275`,
-`Q96GD4_4AF3_A_P_1_1_VX6_A500`, `Q14680_5TX3_A_P_2_7MY_A1000`, `P53350_4J53_A_P_1_1J4_A403`,
-`P51955_5M53_A_P_1_7GJ_A301` and `P06493_6GU3_A_P_1_1_FB8_A301`. They fail on all targets,
-not sporadically, and size is not the cause -- the two 50-heavy-atom PCF records fail while
-48- and 44-atom records dock normally. The same writer tags records as 2D while emitting
-non-zero Z coordinates, which RDKit reports and then corrects.
-
-net1's control therefore rests on **26 ligands**, not 33. That still clears n >= 10 on all
-three readouts, so the control remains interpretable, but the self-rank and redocking
-statistics lose 21% of their sample and two of the excluded records are the only two pockets
-of Q9Y5W5. The defect was found after the control docking had begun; because
-`control.fingerprint()` hashes the library file and the docking unit keys embed
-`library_sha256`, correcting the writer would have invalidated every unit already drawn, so
-the run was completed on the reduced set by decision rather than by oversight. Any future
-run should fix the writer first and will then have the full set.
-
-**The AD panels still serve as the negative control.** `stats --control-panel` reads only
-the other panel's DOCKING results (`panel_jobs` -> `df_results` and finished replicate
-SDFs); it never reads that panel's `positive_control.json`, which is consulted for the
-primary panel alone. An AD panel is therefore a valid pre-registered negative control for a
-liver subtype even though its own positive control is uninterpretable: its docking is
-complete and passed every check (`incomplete_targets = 0` on all four), and the contrast
-arm asks only whether the same drug sets score differently on a different disease's panel.
-Without it the second primary test is not run and the contrast arm is not produced, so this
-matters (decided 2026-12-03).
-
-**Replicates and devices.** The control draws one replicate per target
-(`control.DEFAULT_REPLICATES = 1`) and reads replicate 0's poses: it asks whether a score
-means anything, not how much it jitters, so it does not need the production run's jitter
-budget. Device assignment was not uniform. Colab's L4 pool was unavailable for part of the
-run, so net1's control was drawn 130 units on an NVIDIA L4 and 345 on a Tesla T4.
-Independently, the production docking has 11 targets whose three replicates span two GPU
-models (6 in net1, 5 in Cluster2), which `dock-merge` records in
-`targets_spanning_gpu_models` and reports as a warning. The raw per-replicate scores are
-kept in every case, so the size of any device effect can be checked directly rather than
-assumed; the self-rank readout is in any case invariant to any monotone transform applied
-uniformly across targets.
-
-### The positive set is an input, not code
-
-Building it is clinical-guideline reading (EASL / NCCN / ESMO), so the stage requires
-`inputs/positive_sets.csv` and fails with instructions when it is absent (`polyphar run`
-stops in the preflight, before anything starts):
+The format, unchanged:
 
     set,ID,name,subgroup,source
     hcc,1234,SORAFENIB,targeted,NCCN 2026 / EASL 2025
     hcc,,LENVATINIB,targeted,NCCN 2026
     ad,2001,DONEPEZIL,,guideline AD therapy
 
-`set` is `hcc` or `ad`; `ID` is the e-Drug3D library ID, or leave it empty and the `name`
-is matched case-insensitively against the library; `subgroup` is `targeted` or `cytotoxic`;
-`source` is free text. A row that does not resolve to a **dockable** library record is
-never dropped silently: it is named in `failed.tsv` and in `summary.md`, because the
-Methods must say which guideline drug was lost to undockability. The same is true of a
-drug that resolves but does not clear the coverage rule.
-
-`polyphar run` stops at **`dock`** by default for the same reason: the positive set will be
-absent for most of the project's life, and the everyday command must not refuse the nine
-stages it can do. `--to stats` includes the analysis, `--from stats` runs it afterwards,
-and a run that ends at `dock` without a positive set prints and notifies one line saying
-so.
+`set` is `hcc` or `ad`; `ID` is the e-Drug3D library ID, or leave it empty and the `name` is
+matched case-insensitively against the library; `subgroup` is `targeted` or `cytotoxic`;
+`source` is free text. A guideline drug that does not resolve to a **dockable** library
+record must be named in the Methods rather than dropped silently.
 `tests/fixtures/positive_sets.csv` is a worked example.
 
+## Size-fair polypharmacology
+
+All five v2 panels. The tier grid is reported here as a size artefact, and the
+size-controlled statistic that replaces it is reported beside it. Nothing here needs a
+re-dock.
+
+**Reproduce this section with the analysis repo**, whose `analysis/tiergrid.py` and
+`analysis/polypharm_rank.py` compute the grid and the ranking directly from a run folder:
+
+```bash
+~/.venvs/gda/bin/python -m analysis tiergrid  --runs <run root>
+~/.venvs/gda/bin/python -m analysis polypharm --runs <run root>
+```
+
+The figures in this section were first produced by three scripts in *this* repository,
+which have been deleted: they read `08_stats/`, which the removed statistics stage used to
+write, so they could not run on a fresh run folder at all. The analysis repo's modules
+compute the same quantities from a run folder directly and are the only maintained
+implementations. See *Statistics live in the analysis repository*, below.
+
+| deleted | replaced by |
+|---|---|
+| `scripts/polypharm_rank.py` | `analysis/polypharm_rank.py` (`python -m analysis polypharm`) |
+| `scripts/opentargets_annotate.py` | `analysis/opentargets.py` (`python -m analysis opentargets`) |
+| `scripts/make_skim_inputs.py` | `scripts/build_quadrant_skim_input.py`, in the analysis repo |
+
+### The tier-grid enrichment is molecular size
+
+The grid asks whether the drugs that *treat* the disease are enriched among drugs that
+dock well and broadly. On these panels that question is answered by size alone.
+
+* Docking score improves with heavy-atom count: Spearman(M, heavy atoms) = +0.54 to
+  +0.70 across the five panels, as the `Statistics` section above already notes.
+* The HCC positive sets are larger than the library (median 30 heavy atoms vs 24); the
+  AD sets are not (21.5 for `ad`, 23 for `km_ad`).
+* Consequently `hcc` is significant on **every** panel, the two Alzheimer's panels
+  included: 40 of 126 score cells on Cluster1 (min q = 0.0054) and 39 on Cluster3.
+  `ad` and `km_ad` reach 0 of 126 everywhere, including on their own disease. What the
+  test responds to is which drug set is tested, not which panel it is tested against.
+* Breadth at an absolute cutoff reproduces the grid's signal at molecule level
+  (`hcc`, AUC 0.614 / 0.649 / 0.622 / 0.627 / 0.626, every p <= 0.022). Asking the
+  *same breadth question* size-fairly gives AUC 0.500 / 0.502 / 0.504 / 0.515 / 0.493
+  (p 0.76 to 0.996). The effect is not attenuated by size correction, it is removed.
+* `percentile_sized` independently finds 0 of 35 significant cells on all five panels
+  (min q 0.42 to 0.84), so the grid's own size-matched scale agrees.
+
+Classic ligand efficiency is **not** a usable correction here. score/heavy_atoms
+correlates with size at rho = +0.91 to +0.94, i.e. it replaces a large-molecule bias
+with a stronger small-molecule one, and it then reports the HCC sets as significantly
+*worse* than the library (AUC 0.376 to 0.394, p down to 8.7e-5). Use SILE
+(score/HA^0.3, rho -0.16 to +0.14) or fit quality (rho -0.09 to +0.15) instead.
+
+### What survives: multi-target drugs, not disease drugs
+
+"Treats this disease" and "hits many targets" are different questions, and the guideline
+drugs were not selected for polypharmacology. Validated instead against drugs whose
+multi-target action is their established pharmacology, the same data gives a real signal
+that survives size correction, on all five panels:
+
+| panel | raw-cutoff breadth | size-fair + floor | IDF-weighted | top-100 median HA |
+|---|---|---|---|---|
+| net1 | 0.796 | 0.757 (p=4.2e-6) | 0.750 | 25 |
+| net2 | 0.804 | 0.755 (p=4.9e-6) | 0.746 | 25 |
+| net3 | 0.795 | 0.762 (p=2.5e-6) | 0.752 | 26 |
+| Cluster1 | 0.787 | 0.728 (p=4.0e-5) | 0.726 | 26 |
+| Cluster3 | 0.750 | 0.746 (p=9.4e-6) | 0.738 | 27 |
+
+Library median is 24 heavy atoms, so the size advantage is gone while the signal holds
+at AUC 0.73 to 0.76. This also reframes the Alzheimer's null: those panels are null for
+*approved AD drugs*, not for polypharmacology, which they show as strongly as the liver
+panels. The null is therefore not evidence of a weak panel and not a power problem
+(`km_ad` has 97 drugs, 3x the HCC set, and still reaches 0 of 126).
+
+**The promiscuity control is hand-curated for this analysis** (28 names, in the script).
+It is not from the manuscript and not a standard benchmark, so every AUC above is only
+as good as that list. Replace it with an external target count (DrugBank or ChEMBL
+targets per drug) before quoting the number in writing.
+
+### Known weaknesses of the ranking
+
+* **The affinity floor is load-bearing.** Fit quality alone promotes 5-heavy-atom
+  fragments, because |score|/atoms flatters anything tiny: HYDROXYUREA and
+  ACETOHYDROXAMIC ACID rank first and second on net1 with 237 and 220 proteins, neither
+  clearing -9 kcal/mol anywhere. The floor (-7 kcal/mol) is what makes the ranking
+  drug-like, and the control AUC rises from 0.699 to 0.757 when it is applied.
+* **A few pockets are very sticky.** On net1, 11 of 223 proteins are hit by more than
+  half the library (FOLR1 by 73.5%, B4GALNT1 by 67.2%) while 143 are hit by under 10%
+  and the median protein by 3.8%. Raw breadth therefore partly counts easy pockets.
+  IDF weighting (each protein weighted log(N/n_hit)) is reported alongside and barely
+  changes the control AUC, which is evidence the signal is not a sticky-pocket artifact.
+* **IDF rewards marginal hits.** The rare proteins a molecule reaches are reached at
+  -7.0 to -8.5 kcal/mol, just past the floor, because a protein is rare precisely when
+  few molecules clear it. High IDF breadth can mean "scrapes past the floor on many hard
+  targets".
+* **Nothing is panel-specific.** `spec_vs_other_panels` (a molecule's hit fraction on
+  this panel minus its mean fraction on the others) spans about -0.05 to +0.02 for the
+  whole top 50. FLORTAUCIPIR ranks first on both net1 and Cluster1 and the steroids
+  cluster at the top of both. The ranking measures general promiscuity; it does not
+  support a subtype-specific claim without a further specificity term.
+* **Top hits include non-therapeutics.** FLORTAUCIPIR (rank 1 on net1) is Tauvid, a
+  diagnostic tau PET tracer approved in 2020, not a repurposing candidate. That it tops
+  the list is a caution about what the metric rewards.
+
+## Literature triage: SKiM-GPT with Claude as the evaluator
+
+This is the stage that produces the manuscript's result. Docking ranks; this adjudicates.
+It reads no structural data at all.
+
+### The chain
+
+Every scored unit is one **A–B–C chain**, in SKiM's own terms:
+
+| term | role here |
+|---|---|
+| **A** | the disease — `hepatocellular carcinoma` |
+| **B** | the gene (the mediator) |
+| **C** | the drug |
+
+The evaluator is shown two pools of abstracts — the A–B leg and the B–C leg — and asked
+whether the literature supports the chain A→B→C.
+
+### What is kept identical to SKiM-GPT, and what is not
+
+The prompts, system instructions, scoring guidelines and A–B–C JSON schema are imported
+**verbatim** from a pinned, vendored copy of skimgpt at commit `4140f5e`
+(`scripts/vendor/skimgpt_4140f5e/`, SHA-256s in its `PROVENANCE.md`). Every quantity comes
+from skimgpt's own `config_template.json` rather than being chosen here:
+`TOP_N_ARTICLES_MOST_CITED=50`, `TOP_N_ARTICLES_MOST_RECENT=50`, interleave ratio 1.0,
+`MIN_WORD_COUNT=98`, `iterations=3`, and `POST_N=5` — the cap on how many abstracts per
+pool actually reach the model.
+
+Three deviations must be disclosed, and the second is the one that matters:
+
+1. **The evaluator is Claude, not OpenAI.** Results are "SKiM-GPT's published prompts,
+   Claude as the evaluator", not Morgridge's output. The two are not pooled.
+2. **No relevance pre-filter.** Morgridge runs a Mistral-7B classifier on a Triton server
+   to mark abstracts relevant, and the `POST_N=5` interleave then draws from what
+   survives. With no Triton host, our five are drawn from unfiltered candidates. Same
+   count, different members — and at five slots per leg, each irrelevant abstract costs
+   20 % of the evidence for that leg. **Expect a bias toward
+   `insufficient_evidence` relative to theirs, not toward false positives.**
+3. **Pools rebuilt from Europe PMC**, because SKiM's own PMIDs are not in its export. The
+   substitution was validated across all five subtype exports: the Europe PMC query
+   `(ABSTRACT:"B" AND ABSTRACT:"C") AND SRC:MED` reproduced `B_C_counts` exactly for 143
+   of 155 rows at p ≤ 0.05; twelve were low by 1–2 and none were high.
+
+A local re-implementation is used because skimgpt's scoring loop
+(`relevance_helper.py:455`) is strictly serial with blocking per-row calls. The speedup
+comes from a thread pool over rows, not from a different model.
+
+### Two orthogonal axes
+
+The evaluator returns the vendored `score`, `score_rationale` and `decision`
+— `{supports, refutes, insufficient_evidence}` — unchanged, plus **one added enumerated
+field**, `mechanism`, with its own rationale. `mechanism` is a local extension and is not
+part of skimgpt.
+
+The axes answer different questions and are read as a crosstab, never collapsed:
+
+* **`decision` — how strong** the evidence for the therapeutic chain is.
+* **`mechanism` — which direction** the chain runs: `target` (acting on the gene should
+  help), `anti_target` (should *worsen* the disease), `toxicity`, or `unclear`.
+
+`mechanism` is answered even when `decision` is `refutes` or `insufficient_evidence`,
+because direction is independent of strength: a well-evidenced anti-target and a
+weakly-evidenced one are both `anti_target`, and strength belongs in `score` and
+`decision`. This is what makes the pair two-dimensional — a drug can be strongly supported
+in the wrong direction, and that is a different object from a weakly supported one in the
+right direction.
+
+### The 2 × 2: each pair's own published link to the disease
+
+Both axes of the sweep are split on whether that leg is *already published*, which is what
+makes a novelty claim checkable rather than asserted:
+
+|  | target linked to HCC | target with no link |
+|---|---|---|
+| **drug linked to HCC** | **A** — both legs published | **B** — known drug, unstudied target |
+| **drug with no link** | **C** — unstudied drug, known target | **D** — neither leg (Swanson discovery) |
+
+Drugs are split on the A–C leg and targets on the A–B leg, both by KinderMiner, with
+targets additionally admitted by Open Targets Europe PMC `direct_literature ≥ 0.5` — the
+same rule the clustermaps use. The sweep covers **A + B + C**, 7,702 unique pairs.
+
+Three properties of the sweep input are deliberate:
+
+1. **No selection.** Every pair clearing the B–C gate is emitted. The gate is upstream's
+   own (`bc_fet_threshold`, p ≤ 0.5): a pair the literature never co-mentions has no
+   abstracts for the B–C leg, so the evaluator is handed nothing and returns
+   `no_abstracts`. It is applied offline from a co-occurrence cache covering all
+   299 panel genes × 1,673 library drugs, so the sweep never spends a round trip or a
+   token proving a pair unscorable.
+2. **One row per (drug, gene), not per (drug, gene, panel).** No leg of the chain depends
+   on which subtype network nominated the pair, so a pair shared by net1/net2/net3 is
+   scored once and read by all three. This halves the sweep — 15,042 panel-pairs → 7,702
+   unique — and costs nothing in rigour. A `panels` column records every subtype a pair
+   came from, so per-subtype results are recoverable by joining back.
+3. **The size-corrected rank travels with the pair** but selects nothing. It is carried so
+   the docking-rank gradient can be read *inside* a quadrant, where both literature legs
+   are held fixed and a gradient therefore cannot be drug fame or target fame.
+
+### Running it
+
+The three scripts, in order. They live in this repository because they talk to Europe PMC
+and the vendored skimgpt; everything downstream of the scored JSONL is in the analysis
+repo.
+
+```bash
+# 1. build the sweep input (analysis repo -- needs the gated pair census)
+~/.venvs/gda/bin/python scripts/build_quadrant_skim_input.py --quadrants ABC
+
+# 2. score it (this repository) -- resumable; re-running the same -o skips only
+#    rows already recorded `scored` or `no_abstracts`, so failures are retried
+python3 scripts/skim_claude_score.py RESULTS.tsv \
+    --a-term "hepatocellular carcinoma" \
+    -o hcc_scores.jsonl [--p-max 0.05] [--model claude-opus-5-5]
+
+# 3. join the scores to the ranked handoff (analysis repo)
+~/.venvs/gda/bin/python -m analysis skim --runs <run root> --skim-scores hcc_scores.jsonl
+```
+
+`scripts/skim_to_skimgpt.py` converts an input into the vendored skimgpt's own format, for
+running the upstream tool directly as a cross-check.
+
+An API key is required for step 2 and is read from the environment; it is never stored in
+the repository.
+
+### What the sweep does and does not license
+
+Zero overlap with annotated mechanisms of action cuts both ways: it is what the quadrant
+design *selects for*, so it is a property of the design, not evidence the predictions are
+correct. The output is a ranked, literature-triaged hypothesis set that is novel by
+construction — no more than that.
+
+## Statistics live in the analysis repository
+
+`polyphar` computes no statistics. The `stats` stage, its pre-registration and the
+positive-control stage are deleted, and `08_stats/` is not produced by any current stage.
+This is a decision, not an omission: all statistical work belongs to
+`bioinf_polyphar_analysis`, which reads a finished run folder as an input.
+
+The analysis repo carries its own implementations — `analysis/tiergrid.py` for the
+enrichment grid, `analysis/polypharm_rank.py` for the ranking, `analysis/stats_tests.py`
+for the tests — and none of them reads `08_stats/`.
+
+The three superseded scripts that did read it have been deleted from this repository, so
+there is now exactly one implementation of each. What remains under `scripts/` here is
+only what must run beside the pipeline rather than beside the analysis: the Europe PMC and
+evaluator scripts for the literature triage, the pinned skimgpt copy they import, and the
+DoGSite3 volume calibration.

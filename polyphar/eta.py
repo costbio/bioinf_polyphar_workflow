@@ -40,14 +40,8 @@ PARALLEL_EFFICIENCY = {
     # have no stage object (projected estimates for a stage not yet selected).
     "dock": lambda nprocs, tpj=1: max(1, nprocs // max(1, tpj)),
     "dock-worker": lambda nprocs, tpj=1: max(1, nprocs // max(1, tpj)),
-    # fallback only: `control` reports its own slots() (dock's) through cli.gate
-    "control": lambda nprocs, tpj=1: max(1, nprocs // max(1, tpj)),
     "dock-export": lambda nprocs, tpj=1: 1,
     "dock-merge": None,
-    # reading the panel's result files is I/O bound; the permutation itself is one seeded
-    # stream in this process and does not parallelise (it must not: --nprocs cannot change
-    # a result).
-    "stats": lambda nprocs, tpj=1: min(nprocs, 8),
 }
 
 
@@ -101,7 +95,6 @@ LEGACY_TOOLS = {"pockets": "dogsite2", "dock": "smina", "dock-worker": "smina"}
 # A stage whose own name `polyphar benchmark --stages` does not accept needs the name it
 # IS calibrated under, or the hint prints a command argparse rejects.
 RECALIBRATE_HINT = {"pockets": "bin/polyphar-dogsite-worker --benchmark --tool {tool}",
-                    "control": "polyphar benchmark --stages dock",
                     "dock-worker": "polyphar benchmark --stages dock"}
 
 # Stages that are calibrated under another stage's name. `dock-worker` runs exactly the
@@ -109,9 +102,7 @@ RECALIBRATE_HINT = {"pockets": "bin/polyphar-dogsite-worker --benchmark --tool {
 # rate instead of printing "uncalibrated" on the very host where the engine runs.
 # `dock-export` is deliberately NOT here: it copies files, so dock's per-ligand rate would
 # be nonsense for it.
-# `control` runs exactly the same engine calls on the same unit basis (one ligand through
-# the engine), only over a different ligand set, so it uses dock's measured rate too.
-CALIBRATION_ALIAS = {"dock-worker": "dock", "control": "dock"}
+CALIBRATION_ALIAS = {"dock-worker": "dock"}
 
 
 class Calibration:
@@ -306,21 +297,6 @@ class Progress:
         except Exception:
             pass
 
-    def note(self, message: str) -> None:
-        """One operator-facing message from inside a stage: logged like any progress line
-        and pushed, because the reader is usually not watching the terminal.
-
-        A stage that stops early for a reason the operator must act on -- `control` with no
-        engine host, which prepares its library and hands the docking to a GPU elsewhere --
-        has something to say that is neither progress nor a failure. Like `done()`, this
-        must never turn a succeeding stage into a failed one, so it swallows its own
-        errors; `_notify` already does."""
-        try:
-            self._log(message)
-        except Exception:
-            pass
-        self._notify(self.stage, message)
-
     def _live_eta(self, fraction: float) -> str:
         remaining = (self.clock() - self.t0) * (1 - fraction) / fraction
         return format_eta(Estimate(remaining, "live rate"), datetime.now())
@@ -379,8 +355,8 @@ class Progress:
         if self.calib is not None and self.work_done > 0 and elapsed > 0:
             # seconds per unit on ONE process: elapsed wall time * slots / work
             # under the ALIAS, not the stage's own name: estimate_stage reads
-            # CALIBRATION_ALIAS[stage], so a rate filed under "control" is written and
-            # never read again.
+            # CALIBRATION_ALIAS[stage], so a rate filed under an aliased name is written
+            # and never read again.
             self.calib.update(CALIBRATION_ALIAS.get(self.stage, self.stage),
                               elapsed * self.slots / self.work_done, self.tool)
             try:

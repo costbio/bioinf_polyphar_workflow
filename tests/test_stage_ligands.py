@@ -103,53 +103,11 @@ def test_the_conventional_definition_really_disagrees_on_the_amide():
     (CYCLOHEXANE, 0),        # every bond is in the ring (no bridges)
     (N_METHYLACETAMIDE, 1),  # the amide C-N
 ])
-def test_rotatable_bond_count_matches_the_spike(record, expected):
+def test_rotatable_bond_count_matches_the_pinned_definition(record, expected):
     assert ligands.profile(_lines(record))["rotatable_bonds"] == expected
 
 
-@pytest.mark.repo_files
-def test_rotatable_bonds_match_ligsize_on_every_fixture():
-    """Run the spike's own code over the same records and require identical numbers."""
-    import importlib.util
-    from pathlib import Path
-
-    spike = (Path(__file__).resolve().parents[1] / "docs" / "superpowers" / "specs"
-             / "2026-11-03-panel-selection-spikes" / "ligsize.py")
-    spec = importlib.util.spec_from_file_location("ligsize", spike)
-    module = importlib.util.module_from_spec(spec)
-    # ligsize.py runs its report at import time; only its bridges() is reusable, and the
-    # rest of the definition is re-stated here exactly as the spike states it.
-    source = spike.read_text().split("mols = []")[0]
-    exec(compile(source, str(spike), "exec"), module.__dict__)  # noqa: S102
-
-    import collections
-
-    for record in (BUTANE, CYCLOHEXANE, N_METHYLACETAMIDE, NITROMETHANE):
-        b = [ln for ln in _lines(record) if ln.rstrip("\r\n") != "$$$$"]
-        na, nb = int(b[3][0:3]), int(b[3][3:6])
-        el = [(ln[31:34].strip() or "C").upper() for ln in b[4:4 + na]]
-        heavy_idx = {i + 1 for i, e in enumerate(el) if e != "H"}
-        edges, orders = [], []
-        for ln in b[4 + na:4 + na + nb]:
-            a1, a2, o = int(ln[0:3]), int(ln[3:6]), int(ln[6:9])
-            if a1 in heavy_idx and a2 in heavy_idx:
-                edges.append((a1, a2))
-                orders.append(o)
-        br = module.bridges(na, edges)
-        deg = collections.Counter()
-        for a, c in edges:
-            deg[a] += 1
-            deg[c] += 1
-        rot = sum(1 for i, (a, c) in enumerate(edges)
-                  if orders[i] == 1 and i in br and deg[a] > 1 and deg[c] > 1)
-        mw = sum(module.MASS.get(e, 12.0) for e in el)
-        got = ligands.profile(_lines(record))
-        assert got["rotatable_bonds"] == rot
-        assert got["mw"] == pytest.approx(mw)
-        assert ligands.bridges(na, edges) == br
-
-
-def test_molecular_weight_uses_the_spike_table_over_every_atom():
+def test_molecular_weight_sums_the_element_table_over_every_atom():
     # a C-H chain: the table's own masses, hydrogens included
     record = _chain(["C", "C", "H"])
     assert ligands.profile(_lines(record))["mw"] == pytest.approx(2 * 12.011 + 1.008)
@@ -920,7 +878,6 @@ def test_the_docker_wrapper_knows_every_stage():
     # the pockets bound the wrapper tests against, and the last index it defaults --to to
     text = wrapper.read_text()
     assert f"pockets_index={ORDER.index('pockets')}" in text
-    assert f"last_index={len(ORDER) - 1}" in text
 
 
 def test_stage_module_exposes_the_stage_contract():

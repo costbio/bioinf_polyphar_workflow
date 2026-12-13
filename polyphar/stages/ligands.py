@@ -35,15 +35,15 @@ so it holds peptides far outside Vina's domain (afamelanotide at 64 rotatable bo
 bacitracin at 1,421 Da); including them stalled a calibration run for hours. On
 e-Drug3D_2083 this excludes 123 of 2,083 (5.9%) and keeps 1,960.
 
-**The rotatable-bond definition is non-standard and is pinned here on purpose.** It is
-`docs/superpowers/specs/2026-11-03-panel-selection-spikes/ligsize.py`, reproduced verbatim
-in `bridges()` / `profile()` below: single, non-ring, non-terminal bonds between heavy
-atoms, where non-ring is decided by **bridge detection on the heavy-atom bond graph**, and
+**The rotatable-bond definition is non-standard and is pinned here on purpose.**
+`bridges()` / `profile()` below are its authoritative statement: single, non-ring,
+non-terminal bonds between heavy atoms, where non-ring is decided by **bridge detection on
+the heavy-atom bond graph**, and
 **amide C-N bonds are NOT excluded**. RDKit's `CalcNumRotatableBonds` and `obabel` both
 use the conventional Lipinski definition, which excludes amides and would silently change
 which ligands are dropped: on e-Drug3D_2083 RDKit's count differs for 1,316 of 2,083
 records and crosses the 15 boundary for 46 of them (SAQUINAVIR 16 -> 13, DIPYRIDAMOLE
-12 -> 16, VANCOMYCIN 14 -> 23). The molecular weight is likewise the spike's: the sum of
+12 -> 16, VANCOMYCIN 14 -> 23). The molecular weight is likewise pinned: the sum of
 its own element-mass table over every atom in the molfile (hydrogens included), unknown
 elements counted as carbon — NOT RDKit's `MolWt`. That one is pinned for reproducibility,
 not because it changes the result: swapping in RDKit's `MolWt` crosses the 900 boundary
@@ -168,7 +168,7 @@ RDKIT_REQUIRED = (
     "the stage would write an UNPREPARED library while claiming success. Run the stage "
     "inside the polyphar image, or with an interpreter that has rdkit.")
 
-# Element masses of the spike (ligsize.py). Kept as it is on purpose: the 123/1,960 split
+# The element-mass table this stage is pinned to. Kept as it is on purpose: the 123/1,960 split
 # the design document reports was measured with exactly this table.
 MASS = {"C": 12.011, "N": 14.007, "O": 15.999, "S": 32.06, "P": 30.974, "F": 18.998,
         "CL": 35.45, "BR": 79.904, "I": 126.90, "H": 1.008, "NA": 22.99, "K": 39.098,
@@ -234,7 +234,7 @@ def profile(lines) -> dict:
     """{heavy_atoms, mw, rotatable_bonds} of one SDF record, from its molfile text.
 
     `lines` are the record's lines (line endings may be present), starting at the title
-    line. Rotatable bonds are the spike's definition: single, non-ring (bridge),
+    line. Rotatable bonds use this module's definition: single, non-ring (bridge),
     non-terminal heavy-atom bonds, amides included. Raises ValueError on a molfile whose
     counts line cannot be read."""
     lines = [ln.rstrip("\r\n") for ln in lines]

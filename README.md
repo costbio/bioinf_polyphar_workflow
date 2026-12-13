@@ -19,9 +19,8 @@ outside it: pocket detection, because the binary is licensed to the host (see
 machine has no GPU (see [Engine on another machine](#engine-on-another-machine)). Each
 stage prints and notifies its work units and ETA before starting, and every stage resumes.
 
-- [docs/RUNBOOK.md](docs/RUNBOOK.md) — running the seven v2 subtypes on POSEIDON.
 - [docs/METHODS.md](docs/METHODS.md) — the parameters, definitions and rules that decide a
-  reported number, and the pre-registered statistics.
+  reported number, and the SKiM-GPT literature triage that produces the paper's result.
 
 ## First-time server setup
 
@@ -69,8 +68,64 @@ Once per machine, in order — each step checks what the next depends on. Needs 
 (`dogsite3 --license <key>`), point `DOGSITE_BIN` at it, and add `--tool dogsite3` in step 2
 and `POLYPHAR_POCKET_TOOL=dogsite3` for the runs. It needs its own run folder.
 
-To run the seven v2 subtypes on POSEIDON stage by stage — exact commands, expected ID
-counts, what to check — see **[docs/RUNBOOK.md](docs/RUNBOOK.md)**.
+
+## Inputs, and where to get them
+
+The pipeline takes exactly two kinds of input, and **neither ships in this repository**.
+Get both before you start; stage `ids` cannot run without the workbook.
+
+### 1. The ligand library — `e-Drug3D_2083.sdf`
+
+[e-Drug3D](https://chemoinfo.ipmc.cnrs.fr/edrug3d.html), a public collection of 3D
+structures of small-molecule drugs in the US pharmacopeia (MW ≤ 2000), one conformer per
+record. Releases are **named by their record count**, so the filename pins the version:
+`e-Drug3D_2083.sdf` is the 2,083-record release, and that is the one this study docked.
+Later releases exist (2,118 in 2024; 2,162 as of 2025-08-27), and substituting one will
+change the library and every count derived from it.
+
+* download: <https://chemoinfo.ipmc.cnrs.fr/edrug3d.html>
+* DOI-backed archive of the 2024 release: <https://zenodo.org/records/12706005>
+* cite: Pihan E., Colliandre L., Guichou J.-F., Douguet D. *e-Drug3D: 3D structure
+  collections dedicated to drug repurposing and fragment-based drug design.*
+  Bioinformatics 2012;28(11):1540–1541. [doi:10.1093/bioinformatics/bts186](https://doi.org/10.1093/bioinformatics/bts186)
+* and for the FDA data sets: Douguet D. ACS Med Chem Lett 2018;9(3):204–209.
+  [doi:10.1021/acsmedchemlett.7b00462](https://doi.org/10.1021/acsmedchemlett.7b00462)
+
+`polyphar ligands` filters this file to the dockable subset and generates MMFF94
+conformers; see `docs/METHODS.md` for what it drops and why.
+
+### 2. The disease-subtype panels — a workbook per disease
+
+These are **products of the upstream subtype analysis, not of this pipeline.** They are
+how a disease becomes a list of proteins, and they are the one input a reproducer cannot
+regenerate from public data without redoing that analysis.
+
+| workbook | disease | sheets | required options |
+|---|---|---|---|
+| `clusters_features_ppi.xlsx` | hepatocellular carcinoma | `net1`, `net2`, `net3` | `--id-column "uniprot Entry" --reviewed-column "Reviewed/unreviewed"` |
+| `PPIN_ROSMAP_clusterFeatures_v7.xlsx` | Alzheimer's disease | `Cluster1`, `Cluster3` | `--id-column UNIPROTID --gene-column GeneID` |
+
+The AD workbook is derived from ROSMAP protein–protein interaction networks; the HCC
+workbook from the corresponding HCC subtype networks.
+
+**What the file must contain** is the only part this repository enforces, and it is
+deliberately small — stage `ids` needs one sheet per panel with:
+
+* an **accession column** (`--id-column`) of UniProt accessions, one protein per row;
+* optionally a **reviewed column** (`--reviewed-column`), where only rows equal to
+  `reviewed` are kept;
+* optionally a **gene-symbol column** (`--gene-column`), used to resolve a cell that lists
+  several accessions down to the one reviewed human accession whose primary gene name
+  matches the row.
+
+Any workbook of that shape will run. Columns beyond these are ignored, so the PPI feature
+columns that give the files their names are not read by this pipeline at all — they belong
+to the upstream analysis that produced the panels.
+
+> **Obtaining the study's own workbooks:** request them from the authors, or substitute
+> your own panels in the shape above. If you are preparing this repository for release,
+> replace this note with a deposited archive and its DOI — the two workbooks are the only
+> inputs standing between a clone and a full reproduction.
 
 ## Quick start
 
@@ -196,10 +251,6 @@ modified or deleted.
     <run>/07_docking/<label>/replicates/r<i>.sdf  r<i>.log  r<i>.prov.json  r<i>.done
     <run>/07_docking/<label>/poses.sdf  (poses_r<i>.sdf with --poses all)
     <run>/07_docking/df_results_<label>.csv  discarded.tsv  discarded/  export/  obsolete/
-    <run>/08_control/labels.csv  self_rank.csv  pose_in_pocket.csv  library_percentile.csv  summary.md
-                     positive_control.json  docking/ (dock's tree, co-crystal ligands)
-    <run>/08_stats/strata.json  m_statistic_<panel>.csv  results.csv  balance.csv
-                   per_drug.csv  surface.csv  surface.md  summary.md
     <run>/logs/<stage>.log  run.log  notifications.log
 
 Every stage directory gets `manifest.json` (written last; its presence marks the stage as
@@ -233,11 +284,6 @@ All stages take `--run-dir` (default `/work` in the container, else the current 
     polyphar dock-export [--bundle DIR] [--max-units N]   # engine on another machine:
     polyphar dock-worker --bundle DIR                     #   export here, run there,
     polyphar dock-merge  --bundle DIR                     #   merge back here
-    polyphar control [--control-replicates 1] [--engine smina]   # the positive control:
-                                                      #   redock the co-crystal ligands
-    polyphar stats [--positive-set inputs/positive_sets.csv] [--control-panel ../ad_run] \
-                   [--permutations 10000] [--permutation-seed 42] [--min-coverage 0.98] \
-                   [--positive-control inputs/positive_control.json]
     polyphar run [--from STAGE] [--to STAGE] [stage options...]
     polyphar estimate                                 # ETA table, next stage exact
     polyphar benchmark [--stages uniprot fix dock]    # per-machine calibration
@@ -260,8 +306,28 @@ exits 3, like `run`, and sends its `done` notification at priority 1.
 
 [docs/METHODS.md](docs/METHODS.md) holds the parameters, definitions and rules that decide
 a reported number — ligand preparation and its non-standard rotatable-bond definition,
-SIFTS chain selection, the pocket rules, pocket-pair filtering, seeds and protonation, and
-the pre-registered statistics. Read it before writing Methods or quoting a count.
+SIFTS chain selection, the pocket rules, pocket-pair filtering, seeds and protonation, how
+a docking score is read, and the SKiM-GPT literature triage that produces the paper's
+result. Read it before writing Methods or quoting a count.
+
+## This repository generates; the analysis repository analyses
+
+`polyphar` ends at `dock`. It computes **no statistics**: there is no `stats` stage, no
+pre-registration and no positive-control stage, and nothing here produces a p-value or a
+verdict. That is a decision — all statistical work, ranking, literature triage and figures
+belong to the analysis repository, which reads a finished run folder as its input.
+
+So a full reproduction is two repositories:
+
+1. **here** — panels and a library in, a run folder with `07_docking/` out;
+2. **[`bioinf_polyphar_analysis`](../bioinf_polyphar_analysis)** — run folders in, the
+   manuscript's tables and figures out. Point it at your runs with `--runs`.
+
+The one stage that spans both is the literature triage: the Europe PMC and evaluator
+scripts live here (`scripts/skim_claude_score.py`, `scripts/skim_to_skimgpt.py`, and the
+pinned skimgpt copy in `scripts/vendor/`), while everything downstream of the scored JSONL
+is in the analysis repo. `docs/METHODS.md` documents the chain, the two scoring axes and
+the 2 × 2 quadrant design end to end.
 
 ## Docking units, replicates and resume
 
@@ -457,34 +523,6 @@ here.
   binary (dogsite3 mode when `--writeSiteResiduesPDB` is given). It copies real outputs
   (three DoGSite3 1.3.0 output sets, or single net2 DoGSiteScorer 2 pockets), so its pocket
   geometry is not a prediction for the model it is given.
-
-## Statistics (`polyphar stats`)
-
-The last stage tests the study's claim — *approved HCC drugs bind more of the HCC panel, at
-a useful level, than comparable molecules do* — in a comparison where ligand size and
-pocket generosity cannot produce the result. The design is pre-registered in
-`polyphar/data/preregistration.md` and written up in
-[docs/METHODS.md](docs/METHODS.md#statistics-polyphar-stats); read it before changing a
-parameter.
-
-Three inputs it needs that nothing else does:
-
-| Input | What it is |
-|---|---|
-| `inputs/positive_sets.csv` | **required, and hand-written.** The clinical-guideline (EASL / NCCN / ESMO) systemic-therapy list intersected with the dockable e-Drug3D records. Columns `set,ID,name,subgroup,source`. `polyphar stats` will not invent it and `run` stops in preflight without it. `tests/fixtures/positive_sets.csv` is a worked example. |
-| `inputs/positive_control.json` | **produced by `polyphar control`** — never hand-written. Absent is **not** a pass: every result is then `unknown` and marked UNINTERPRETABLE. |
-| `--control-panel <run folder>` | the pre-registered negative control, the same drug sets on the other disease's panel. Without it only one primary test runs and no contrast arm is produced. Pointing it at this run folder is refused. |
-
-`control` redocks the co-crystal ligands and **must use the same engine as `dock`**: its
-library-percentile readout scores the co-crystal ligand against the production library at
-the same target, so mixing engines compares two score scales (Uni-Dock reads
-+0.326 kcal/mol less negative than smina) and biases the percentile silently.
-
-    polyphar control        # labels targets, writes the library, docks it
-    polyphar control        # units recorded -> computes the readouts
-
-The first call stops with a message rather than failing: the library it writes is the input
-the export needs.
 
 ## Outputs and failures
 

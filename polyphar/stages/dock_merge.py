@@ -56,12 +56,8 @@ def _warn_gpu_span(layout, progress, plan) -> list[str]:
     not refused -- the draws are real and the raw per-replicate records are kept -- but the
     Methods have to know, and nothing else in the pipeline would ever say so.
 
-    Takes the plan its caller already built. It used to re-derive one with
-    `dock.plan_for(layout, args)` and no `library=`, which is correct for the production
-    panel and fatal under `--control`: the ControlLayout has no prepared library of its
-    own, so merging the control's bundle died in the GPU-span warning -- after the GPU work
-    was done and paid for -- with "the `ligands` stage has not been run here". The caller's
-    plan is the same object this needs and is already built with the right library."""
+    Takes the plan its caller already holds rather than re-deriving one: building a plan
+    re-reads and re-hashes the whole library."""
     spans = []
     for label in sorted({u.label for u in plan.units}):
         models = {}
@@ -94,10 +90,6 @@ def add_arguments(parser) -> None:
     dock.add_arguments(parser)
     parser.add_argument("--bundle", required=True,
                         help="bundle directory worked by `polyphar dock-worker`")
-    parser.add_argument("--control", action="store_true", help=dock.CONTROL_FLAG_HELP)
-    # None = "this view's own default": dock's 3, or control's 1 when --control
-    # is given. dock.control_view resolves it. An explicit --replicates still wins.
-    parser.set_defaults(replicates=None)
 
 
 def _bundle(args):
@@ -176,8 +168,7 @@ def units(layout, args):
 
     bundle = _bundle(args)
     args.engine_version = _engine(args)
-    layout, control_lib = dock.control_view(layout, args)
-    plan, _lib, _engine_v = dock.plan_for(layout, args, library=control_lib)
+    plan, _lib, _engine_v = dock.plan_for(layout, args)
     bl = dock.BundleLayout(bundle)
     want = {(u.label, u.replicate): u for u in plan.units}
     n = 0
@@ -193,9 +184,8 @@ def units(layout, args):
 def run(layout, args, progress) -> dict:
     bundle = _bundle(args)
     args.engine_version = _engine(args)
-    layout, control_lib = dock.control_view(layout, args)
     _check_options(layout, progress, args)
-    plan, _lib, _engine_v = dock.plan_for(layout, args, library=control_lib)
+    plan, _lib, _engine_v = dock.plan_for(layout, args)
     # taken BEFORE import_bundle, which is what discards here: dock.run's own baseline is
     # taken after, so without this counts["discarded"] reported 0 while discarded.tsv grew.
     baseline = dock._count_discards(layout.docking)
@@ -205,13 +195,7 @@ def run(layout, args, progress) -> dict:
     # the engine is not run here: everything outstanding simply stays outstanding
     spans = _warn_gpu_span(layout, progress, plan)
     counts = dock.run(
-        # library=: under --control the layout is the ControlLayout, which has no prepared
-        # library of its own. Without this, dock.run resolves one from the layout and
-        # raises "the `ligands` stage has not been run here" -- after the bundle has
-        # already been imported, so the GPU work is done and the merge still fails. Every
-        # other plan_for/run in this module passes it; this one did not.
         layout, args, progress, execute=False, discard_baseline=baseline,
-        library=control_lib,
         extra_counts={"merged": len(taken), "rejected": len(rejected),
                       "dropped": len(dropped),
                       "targets_spanning_gpu_models": len(spans)},
