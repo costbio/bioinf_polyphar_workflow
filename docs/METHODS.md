@@ -1,7 +1,7 @@
 # Methods
 
 For the manuscript's Methods section: the parameters, definitions and rules that decide a
-reported number. `README.md` is how to run it; `docs/RUNBOOK.md` is the order to run it in.
+reported number. `README.md` is how to run it.
 
 ## Input proteins
 
@@ -64,7 +64,7 @@ known ligand site only 59 % of the time.
 
 `similarity` runs **after** `select`, on the panel's eligible pockets, and its output is
 descriptive: pocket similarity is applied post hoc to docking results, it does not choose
-targets. Design: `docs/superpowers/specs/2026-11-03-panel-selection-redesign-design.md`.
+targets.
 
 **Pocket-pair filtering.** Pairs sharing an accession, and pairs sharing a **chain stem**,
 are dropped: a chimeric chain that SIFTS maps to two accessions is extracted into both
@@ -121,7 +121,7 @@ prepared library and records `library_prepared` in its manifest, so re-preparing
   atoms. smina additionally pins `--addH 1` (its default, stated explicitly).
 - **Uni-Dock on a GPU is the production engine**; `--engine smina` is the CPU route. The two
   score scales differ (Uni-Dock reads +0.326 kcal/mol less negative, n=580, ρ=0.951), so a
-  run must not mix them — `control` inherits `dock`'s engine for that reason.
+  run must not mix them.
 - **Each ligand's score at a target is the best of three independent draws** (seeds 42-44)
   under Uni-Dock's `balance` preset (exhaustiveness 384, max_step 40). Measured on
   2026-11-06 over 10,483 (target, ligand) pairs: best-of-k had **not** fully converged at
@@ -159,10 +159,10 @@ prepared library and records `library_prepared` in its manifest, so re-preparing
 
 ## Analysis and inference (no `stats` stage)
 
-**`polyphar` ends at `control`. There is no statistics stage and no pre-registration.**
-`polyphar/stages/stats.py`, `polyphar/data/preregistration.md` and its amendment were
-removed from the tree. Nothing in this pipeline computes a p-value, applies a multiple-
-comparison correction, or writes a verdict, and no stage gates on a control. Every readout
+**`polyphar` ends at `dock`. There is no statistics stage, no pre-registration and no
+positive-control stage.** Nothing in this pipeline computes a p-value, applies a
+multiple-comparison correction, or writes a verdict, and no stage gates on a control.
+Every readout
 below is produced in the analysis repo (`Gene_Disease_Association`), which reads a finished
 run folder as an input.
 
@@ -172,8 +172,8 @@ Three things follow, and all three belong in the manuscript's Methods:
   the deleted stage used to test — *approved disease drugs bind more of the disease panel
   than size-matched comparable molecules do* — is **not made anywhere in this work**. There
   is no permutation test, no size-matched control set, no within-stratum design.
-- **No pose-accuracy result is reported.** Nothing computes an RMSD. See
-  *The positive control* below: the stage docks, and stops before judging.
+- **No pose-accuracy result is reported.** Nothing computes an RMSD anywhere in either
+  repository, and no co-crystal ligand is redocked.
 - **The structural layer is a ranking device, not an affinity estimate.** The receptors are
   largely AlphaFold models and the engine carries an uncharacterised scale offset against
   smina (+0.326 kcal/mol, n=580, ρ=0.951), so an absolute score has no anchor.
@@ -229,93 +229,11 @@ table. Every row carries a `verdict` naming which case it is.
   so it cannot detect that defect — it answers whether the ranking recovers known biology,
   not whether the scale is calibrated.
 
-### The positive control (`polyphar control`)
-
-The stage **labels** each panel target that is an experimental chain by the drug-like
-ligand sitting in its pocket, and **docks** those ligands against the whole panel into
-`08_control/docking/`, leaving `07_docking` untouched. It then stops.
-
-**It computes no readout and no verdict.** It does not write `positive_control.json`,
-`summary.md`, `self_rank.csv`, `pose_in_pocket.csv` or `library_percentile.csv`; judging
-those draws is analysis. It does not delete such files either: on a finished older run they
-are the only copy of readouts computed from draws that cost GPU-days.
-
-**No redocking RMSD exists.** The geometric readout moved out of the stage with the others
-and was never taken up in the analysis repo. **Do not report a pose-recovery, RMSD or
-redocking-success figure: none is computed.** What survives of this control is the docked
-draws themselves and `labels.csv`.
-
-The labelling criterion, for the record: a HETATM residue of 12–60 heavy atoms, not
-solvent / ion / buffer / glycan / lipid, with at least 70 % of its heavy atoms within 4.5 Å
-of the pocket lining, one row per *physical* ligand (a ligand filling a pocket and its
-nested subpocket is counted once). Ligands are extracted from the deposited coordinates and
-Open Babel perceives the bonds, so bond order and protonation may differ from the
-depositor's chemistry. `labels.csv` also lists every unlabelled target with its reason,
-which is the useful half: **"no co-crystal ligand" is not "not druggable"** — most such
-structures were solved apo, and the label is biased toward large pockets and well-studied
-proteins. "Drug-like" overstates it: across 1,142 net2 chains the commonest labelled codes
-include PSU 49 (pseudouridine), 7PE 22 (a PEG oligomer), NAP 20, FAD 18, ATP 12.
-
-The control draws one replicate per target (`control.DEFAULT_REPLICATES = 1`) and keeps
-replicate 0's poses.
-
-### What the labelling actually yielded (run of 2026-12-03)
-
-The label rate came in at roughly **half** the 13.5 % expected from panel-style pockets, and
-it is not uniform across the two diseases:
-
-| subtype | panel targets | labelled ligands | rate | control docked |
-|---|---|---|---|---|
-| net1 (HCC) | 475 | 33 (26 usable, below) | 6.9% | yes |
-| net3 (HCC) | 210 | 20 | 9.5% | yes |
-| net2 (HCC) | 181 | 14 | 7.7% | yes |
-| Cluster1 (AD) | 103 | 6 | 5.8% | **no** |
-| Cluster3 (AD) | 132 | 6 | 4.5% | **no** |
-| Cluster4 (AD) | 20 | 3 | 15.0% | **no** |
-| Cluster2 (AD) | 102 | 2 | 2.0% | **no** |
-
-**The Alzheimer panels label 2–6 ligands each**, too few to support any aggregate readout,
-so the control docking was not run for Cluster1–4 (decided 2026-12-03). The cause is the
-AlphaFold fraction, concentrated: a predicted model has no co-crystal ligand to find, and
-the AD panels carry proportionally more predicted models than the liver panels. This is a
-property of what has been solved experimentally for these proteins, not of the method, and
-it is not evidence that the AD targets are less druggable.
-
-**Seven of net1's 33 ligands were excluded by a defect in our own SDF writer.**
-`write_control_library` emits a quaternary nitrogen without its formal charge, which is
-legal as `N+` and illegal as neutral N, so RDKit refuses to sanitise the record and Uni-Dock
-skips it on every target:
-
-    [WARNING] ligand .../Q9Y5W5_2YGN_A_P_1_PCF_A1179.sdf idx 0 is invalid mol
-    [ERROR]   Could not sanitize molecule ending on line 104
-    [ERROR]   Explicit valence for atom # 0 N, 4, is greater than permitted
-
-The affected records are `Q9Y5W5_2YGN_A_P_1_PCF_A1179`, `Q9Y5W5_2YGQ_A_P_1_PCF_A1275`,
-`Q96GD4_4AF3_A_P_1_1_VX6_A500`, `Q14680_5TX3_A_P_2_7MY_A1000`, `P53350_4J53_A_P_1_1J4_A403`,
-`P51955_5M53_A_P_1_7GJ_A301` and `P06493_6GU3_A_P_1_1_FB8_A301`. They fail on all targets,
-not sporadically, and size is not the cause — the two 50-heavy-atom PCF records fail while
-48- and 44-atom records dock normally. The same writer tags records as 2D while emitting
-non-zero Z coordinates, which RDKit reports and then corrects. net1's control draws
-therefore cover **26 ligands**, not 33, and two of the excluded records are the only two
-pockets of Q9Y5W5. The defect was found after the control docking had begun; because
-`control.fingerprint()` hashes the library file and the docking unit keys embed
-`library_sha256`, correcting the writer would have invalidated every unit already drawn, so
-the run was completed on the reduced set by decision rather than by oversight. Any future
-run should fix the writer first.
-
-**Device assignment was not uniform.** Colab's L4 pool was unavailable for part of the run,
-so net1's control was drawn 130 units on an NVIDIA L4 and 345 on a Tesla T4. Independently,
-the production docking has 11 targets whose three replicates span two GPU models (6 in net1,
-5 in Cluster2), which `dock-merge` records in `targets_spanning_gpu_models` and reports as a
-warning. The raw per-replicate scores are kept in every case, so the size of any device
-effect can be checked directly rather than assumed.
-
 ### The disease drug sets are an input, not code
 
 Building them is clinical-guideline reading (EASL / NCCN / ESMO). With `stats` gone, no
-pipeline stage requires them: `polyphar run` stops at **`dock`** by default
-(`DEFAULT_TO_STAGE = "dock"`; `--to control` adds the control, which needs an engine host of
-its own), and nothing in `polyphar/` reads `positive_sets.csv` any more. The drug sets are
+pipeline stage requires them: `polyphar run` ends at **`dock`**
+(`DEFAULT_TO_STAGE`), and nothing in `polyphar/` reads `positive_sets.csv` any more. The drug sets are
 consumed by the analysis repo, which groups results by `drug_set` (`hcc`, `ad`).
 
 The format, unchanged:

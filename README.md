@@ -19,7 +19,6 @@ outside it: pocket detection, because the binary is licensed to the host (see
 machine has no GPU (see [Engine on another machine](#engine-on-another-machine)). Each
 stage prints and notifies its work units and ETA before starting, and every stage resumes.
 
-- [docs/RUNBOOK.md](docs/RUNBOOK.md) — running the seven v2 subtypes on POSEIDON.
 - [docs/METHODS.md](docs/METHODS.md) — the parameters, definitions and rules that decide a
   reported number, and the pre-registered statistics.
 
@@ -69,8 +68,6 @@ Once per machine, in order — each step checks what the next depends on. Needs 
 (`dogsite3 --license <key>`), point `DOGSITE_BIN` at it, and add `--tool dogsite3` in step 2
 and `POLYPHAR_POCKET_TOOL=dogsite3` for the runs. It needs its own run folder.
 
-To run the seven v2 subtypes on POSEIDON stage by stage — exact commands, expected ID
-counts, what to check — see **[docs/RUNBOOK.md](docs/RUNBOOK.md)**.
 
 ## Quick start
 
@@ -196,10 +193,6 @@ modified or deleted.
     <run>/07_docking/<label>/replicates/r<i>.sdf  r<i>.log  r<i>.prov.json  r<i>.done
     <run>/07_docking/<label>/poses.sdf  (poses_r<i>.sdf with --poses all)
     <run>/07_docking/df_results_<label>.csv  discarded.tsv  discarded/  export/  obsolete/
-    <run>/08_control/labels.csv  self_rank.csv  pose_in_pocket.csv  library_percentile.csv  summary.md
-                     positive_control.json  docking/ (dock's tree, co-crystal ligands)
-    <run>/08_stats/strata.json  m_statistic_<panel>.csv  results.csv  balance.csv
-                   per_drug.csv  surface.csv  surface.md  summary.md
     <run>/logs/<stage>.log  run.log  notifications.log
 
 Every stage directory gets `manifest.json` (written last; its presence marks the stage as
@@ -233,11 +226,6 @@ All stages take `--run-dir` (default `/work` in the container, else the current 
     polyphar dock-export [--bundle DIR] [--max-units N]   # engine on another machine:
     polyphar dock-worker --bundle DIR                     #   export here, run there,
     polyphar dock-merge  --bundle DIR                     #   merge back here
-    polyphar control [--control-replicates 1] [--engine smina]   # the positive control:
-                                                      #   redock the co-crystal ligands
-    polyphar stats [--positive-set inputs/positive_sets.csv] [--control-panel ../ad_run] \
-                   [--permutations 10000] [--permutation-seed 42] [--min-coverage 0.98] \
-                   [--positive-control inputs/positive_control.json]
     polyphar run [--from STAGE] [--to STAGE] [stage options...]
     polyphar estimate                                 # ETA table, next stage exact
     polyphar benchmark [--stages uniprot fix dock]    # per-machine calibration
@@ -457,34 +445,6 @@ here.
   binary (dogsite3 mode when `--writeSiteResiduesPDB` is given). It copies real outputs
   (three DoGSite3 1.3.0 output sets, or single net2 DoGSiteScorer 2 pockets), so its pocket
   geometry is not a prediction for the model it is given.
-
-## Statistics (`polyphar stats`)
-
-The last stage tests the study's claim — *approved HCC drugs bind more of the HCC panel, at
-a useful level, than comparable molecules do* — in a comparison where ligand size and
-pocket generosity cannot produce the result. The design is pre-registered in
-`polyphar/data/preregistration.md` and written up in
-[docs/METHODS.md](docs/METHODS.md#statistics-polyphar-stats); read it before changing a
-parameter.
-
-Three inputs it needs that nothing else does:
-
-| Input | What it is |
-|---|---|
-| `inputs/positive_sets.csv` | **required, and hand-written.** The clinical-guideline (EASL / NCCN / ESMO) systemic-therapy list intersected with the dockable e-Drug3D records. Columns `set,ID,name,subgroup,source`. `polyphar stats` will not invent it and `run` stops in preflight without it. `tests/fixtures/positive_sets.csv` is a worked example. |
-| `inputs/positive_control.json` | **produced by `polyphar control`** — never hand-written. Absent is **not** a pass: every result is then `unknown` and marked UNINTERPRETABLE. |
-| `--control-panel <run folder>` | the pre-registered negative control, the same drug sets on the other disease's panel. Without it only one primary test runs and no contrast arm is produced. Pointing it at this run folder is refused. |
-
-`control` redocks the co-crystal ligands and **must use the same engine as `dock`**: its
-library-percentile readout scores the co-crystal ligand against the production library at
-the same target, so mixing engines compares two score scales (Uni-Dock reads
-+0.326 kcal/mol less negative than smina) and biases the percentile silently.
-
-    polyphar control        # labels targets, writes the library, docks it
-    polyphar control        # units recorded -> computes the readouts
-
-The first call stops with a message rather than failing: the library it writes is the input
-the export needs.
 
 ## Outputs and failures
 
