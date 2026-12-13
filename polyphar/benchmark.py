@@ -54,7 +54,7 @@ DOCK_MIX_SOURCE = ("100-ligand sample of e-Drug3D_2083 on the dev workstation, 2
 
 # --- projection priors -------------------------------------------------------------------
 # Source: the 2023 HCC net2 run in $ADEP_DATA/disease_subtypes/Liver_cancer/net2 and
-# Gene_Disease_Association/target_selection_results/liver_cancer_net2_final_targets.csv,
+# bioinf_polyphar_analysis/target_selection_results/liver_cancer_net2_final_targets.csv,
 # computed once on 2026-11-01. Counts are on the legacy extraction (first chain per PDB
 # entry, no SIFTS), so they are only priors for the v2 pipeline.
 #   156 accessions; 1145 extracted PDB chains (mean 336,561 bytes), 156 AlphaFold models

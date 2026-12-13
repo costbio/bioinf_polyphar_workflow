@@ -163,7 +163,7 @@ prepared library and records `library_prepared` in its manifest, so re-preparing
 positive-control stage.** Nothing in this pipeline computes a p-value, applies a
 multiple-comparison correction, or writes a verdict, and no stage gates on a control.
 Every readout
-below is produced in the analysis repo (`Gene_Disease_Association`), which reads a finished
+below is produced in the analysis repo (`bioinf_polyphar_analysis`), which reads a finished
 run folder as an input.
 
 Three things follow, and all three belong in the manuscript's Methods:
@@ -249,19 +249,31 @@ matched case-insensitively against the library; `subgroup` is `targeted` or `cyt
 record must be named in the Methods rather than dropped silently.
 `tests/fixtures/positive_sets.csv` is a worked example.
 
-## Size-fair polypharmacology (`scripts/polypharm_rank.py`)
+## Size-fair polypharmacology
 
 All five v2 panels. The tier grid is reported here as a size artefact, and the
-size-controlled statistic that replaces it is reported beside it.
+size-controlled statistic that replaces it is reported beside it. Nothing here needs a
+re-dock.
 
-`scripts/polypharm_rank.py`, `scripts/make_skim_inputs.py` and
-`scripts/opentargets_annotate.py` read their inputs from `08_stats/`, which the removed
-statistics stage used to write. **A fresh run of this pipeline does not produce
-`08_stats/`, so these three scripts cannot be re-run end to end**; each now says so and
-exits rather than failing on a missing file. Reproducing this section requires either
-restoring a producer for `tiers.csv`, `tier_pairs.csv` and `m_statistic_work.csv`, or
-rewriting the three scripts against the tables the pipeline does still write. Nothing
-here needs a re-dock.
+**Reproduce this section with the analysis repo**, whose `analysis/tiergrid.py` and
+`analysis/polypharm_rank.py` compute the grid and the ranking directly from a run folder:
+
+```bash
+~/.venvs/gda/bin/python -m analysis tiergrid  --runs <run root>
+~/.venvs/gda/bin/python -m analysis polypharm --runs <run root>
+```
+
+The figures in this section were first produced by three scripts in *this* repository,
+which have been deleted: they read `08_stats/`, which the removed statistics stage used to
+write, so they could not run on a fresh run folder at all. The analysis repo's modules
+compute the same quantities from a run folder directly and are the only maintained
+implementations. See *Statistics live in the analysis repository*, below.
+
+| deleted | replaced by |
+|---|---|
+| `scripts/polypharm_rank.py` | `analysis/polypharm_rank.py` (`python -m analysis polypharm`) |
+| `scripts/opentargets_annotate.py` | `analysis/opentargets.py` (`python -m analysis opentargets`) |
+| `scripts/make_skim_inputs.py` | `scripts/build_quadrant_skim_input.py`, in the analysis repo |
 
 ### The tier-grid enrichment is molecular size
 
@@ -339,3 +351,151 @@ targets per drug) before quoting the number in writing.
 * **Top hits include non-therapeutics.** FLORTAUCIPIR (rank 1 on net1) is Tauvid, a
   diagnostic tau PET tracer approved in 2020, not a repurposing candidate. That it tops
   the list is a caution about what the metric rewards.
+
+## Literature triage: SKiM-GPT with Claude as the evaluator
+
+This is the stage that produces the manuscript's result. Docking ranks; this adjudicates.
+It reads no structural data at all.
+
+### The chain
+
+Every scored unit is one **A–B–C chain**, in SKiM's own terms:
+
+| term | role here |
+|---|---|
+| **A** | the disease — `hepatocellular carcinoma` |
+| **B** | the gene (the mediator) |
+| **C** | the drug |
+
+The evaluator is shown two pools of abstracts — the A–B leg and the B–C leg — and asked
+whether the literature supports the chain A→B→C.
+
+### What is kept identical to SKiM-GPT, and what is not
+
+The prompts, system instructions, scoring guidelines and A–B–C JSON schema are imported
+**verbatim** from a pinned, vendored copy of skimgpt at commit `4140f5e`
+(`scripts/vendor/skimgpt_4140f5e/`, SHA-256s in its `PROVENANCE.md`). Every quantity comes
+from skimgpt's own `config_template.json` rather than being chosen here:
+`TOP_N_ARTICLES_MOST_CITED=50`, `TOP_N_ARTICLES_MOST_RECENT=50`, interleave ratio 1.0,
+`MIN_WORD_COUNT=98`, `iterations=3`, and `POST_N=5` — the cap on how many abstracts per
+pool actually reach the model.
+
+Three deviations must be disclosed, and the second is the one that matters:
+
+1. **The evaluator is Claude, not OpenAI.** Results are "SKiM-GPT's published prompts,
+   Claude as the evaluator", not Morgridge's output. The two are not pooled.
+2. **No relevance pre-filter.** Morgridge runs a Mistral-7B classifier on a Triton server
+   to mark abstracts relevant, and the `POST_N=5` interleave then draws from what
+   survives. With no Triton host, our five are drawn from unfiltered candidates. Same
+   count, different members — and at five slots per leg, each irrelevant abstract costs
+   20 % of the evidence for that leg. **Expect a bias toward
+   `insufficient_evidence` relative to theirs, not toward false positives.**
+3. **Pools rebuilt from Europe PMC**, because SKiM's own PMIDs are not in its export. The
+   substitution was validated across all five subtype exports: the Europe PMC query
+   `(ABSTRACT:"B" AND ABSTRACT:"C") AND SRC:MED` reproduced `B_C_counts` exactly for 143
+   of 155 rows at p ≤ 0.05; twelve were low by 1–2 and none were high.
+
+A local re-implementation is used because skimgpt's scoring loop
+(`relevance_helper.py:455`) is strictly serial with blocking per-row calls. The speedup
+comes from a thread pool over rows, not from a different model.
+
+### Two orthogonal axes
+
+The evaluator returns the vendored `score`, `score_rationale` and `decision`
+— `{supports, refutes, insufficient_evidence}` — unchanged, plus **one added enumerated
+field**, `mechanism`, with its own rationale. `mechanism` is a local extension and is not
+part of skimgpt.
+
+The axes answer different questions and are read as a crosstab, never collapsed:
+
+* **`decision` — how strong** the evidence for the therapeutic chain is.
+* **`mechanism` — which direction** the chain runs: `target` (acting on the gene should
+  help), `anti_target` (should *worsen* the disease), `toxicity`, or `unclear`.
+
+`mechanism` is answered even when `decision` is `refutes` or `insufficient_evidence`,
+because direction is independent of strength: a well-evidenced anti-target and a
+weakly-evidenced one are both `anti_target`, and strength belongs in `score` and
+`decision`. This is what makes the pair two-dimensional — a drug can be strongly supported
+in the wrong direction, and that is a different object from a weakly supported one in the
+right direction.
+
+### The 2 × 2: each pair's own published link to the disease
+
+Both axes of the sweep are split on whether that leg is *already published*, which is what
+makes a novelty claim checkable rather than asserted:
+
+|  | target linked to HCC | target with no link |
+|---|---|---|
+| **drug linked to HCC** | **A** — both legs published | **B** — known drug, unstudied target |
+| **drug with no link** | **C** — unstudied drug, known target | **D** — neither leg (Swanson discovery) |
+
+Drugs are split on the A–C leg and targets on the A–B leg, both by KinderMiner, with
+targets additionally admitted by Open Targets Europe PMC `direct_literature ≥ 0.5` — the
+same rule the clustermaps use. The sweep covers **A + B + C**, 7,702 unique pairs.
+
+Three properties of the sweep input are deliberate:
+
+1. **No selection.** Every pair clearing the B–C gate is emitted. The gate is upstream's
+   own (`bc_fet_threshold`, p ≤ 0.5): a pair the literature never co-mentions has no
+   abstracts for the B–C leg, so the evaluator is handed nothing and returns
+   `no_abstracts`. It is applied offline from a co-occurrence cache covering all
+   299 panel genes × 1,673 library drugs, so the sweep never spends a round trip or a
+   token proving a pair unscorable.
+2. **One row per (drug, gene), not per (drug, gene, panel).** No leg of the chain depends
+   on which subtype network nominated the pair, so a pair shared by net1/net2/net3 is
+   scored once and read by all three. This halves the sweep — 15,042 panel-pairs → 7,702
+   unique — and costs nothing in rigour. A `panels` column records every subtype a pair
+   came from, so per-subtype results are recoverable by joining back.
+3. **The size-corrected rank travels with the pair** but selects nothing. It is carried so
+   the docking-rank gradient can be read *inside* a quadrant, where both literature legs
+   are held fixed and a gradient therefore cannot be drug fame or target fame.
+
+### Running it
+
+The three scripts, in order. They live in this repository because they talk to Europe PMC
+and the vendored skimgpt; everything downstream of the scored JSONL is in the analysis
+repo.
+
+```bash
+# 1. build the sweep input (analysis repo -- needs the gated pair census)
+~/.venvs/gda/bin/python scripts/build_quadrant_skim_input.py --quadrants ABC
+
+# 2. score it (this repository) -- resumable; re-running the same -o skips only
+#    rows already recorded `scored` or `no_abstracts`, so failures are retried
+python3 scripts/skim_claude_score.py RESULTS.tsv \
+    --a-term "hepatocellular carcinoma" \
+    -o hcc_scores.jsonl [--p-max 0.05] [--model claude-opus-5-5]
+
+# 3. join the scores to the ranked handoff (analysis repo)
+~/.venvs/gda/bin/python -m analysis skim --runs <run root> --skim-scores hcc_scores.jsonl
+```
+
+`scripts/skim_to_skimgpt.py` converts an input into the vendored skimgpt's own format, for
+running the upstream tool directly as a cross-check.
+
+An API key is required for step 2 and is read from the environment; it is never stored in
+the repository.
+
+### What the sweep does and does not license
+
+Zero overlap with annotated mechanisms of action cuts both ways: it is what the quadrant
+design *selects for*, so it is a property of the design, not evidence the predictions are
+correct. The output is a ranked, literature-triaged hypothesis set that is novel by
+construction — no more than that.
+
+## Statistics live in the analysis repository
+
+`polyphar` computes no statistics. The `stats` stage, its pre-registration and the
+positive-control stage are deleted, and `08_stats/` is not produced by any current stage.
+This is a decision, not an omission: all statistical work belongs to
+`bioinf_polyphar_analysis`, which reads a finished run folder as an input.
+
+The analysis repo carries its own implementations — `analysis/tiergrid.py` for the
+enrichment grid, `analysis/polypharm_rank.py` for the ranking, `analysis/stats_tests.py`
+for the tests — and none of them reads `08_stats/`.
+
+The three superseded scripts that did read it have been deleted from this repository, so
+there is now exactly one implementation of each. What remains under `scripts/` here is
+only what must run beside the pipeline rather than beside the analysis: the Europe PMC and
+evaluator scripts for the literature triage, the pinned skimgpt copy they import, and the
+DoGSite3 volume calibration.
