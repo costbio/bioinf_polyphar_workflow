@@ -92,7 +92,7 @@ stage_index() {
     case "$1" in
         ids) echo 0 ;; uniprot) echo 1 ;; structures) echo 2 ;; fix) echo 3 ;;
         pockets) echo 4 ;; annotate) echo 5 ;; select) echo 6 ;; similarity) echo 7 ;;
-        ligands) echo 8 ;; dock) echo 9 ;; control) echo 10 ;; stats) echo 11 ;;
+        ligands) echo 8 ;; dock) echo 9 ;; control) echo 10 ;;
         *) echo "" ;;
     esac
 }
@@ -100,17 +100,16 @@ stage_name() {   # the reverse of stage_index, for rebuilding a --from/--to rang
     case "$1" in
         0) echo ids ;; 1) echo uniprot ;; 2) echo structures ;; 3) echo fix ;;
         4) echo pockets ;; 5) echo annotate ;; 6) echo select ;; 7) echo similarity ;;
-        8) echo ligands ;; 9) echo dock ;; 10) echo control ;; 11) echo stats ;;
+        8) echo ligands ;; 9) echo dock ;; 10) echo control ;;
         *) echo ids ;;
     esac
 }
 pockets_index=4
-last_index=11
-# `polyphar run --to` defaults to DOCK (run.py DEFAULT_TO_STAGE): stats needs a
-# clinical-guideline positive set that only a human can write. The round-trip split below
-# has to use the same default, or `polyphar-docker run` on a GPU-less host would quietly
-# go further than `polyphar run` does -- it ran control and stats unasked, and died in
-# stats' preflight for want of inputs/positive_sets.csv.
+last_index=10
+# `polyphar run --to` defaults to DOCK (run.py DEFAULT_TO_STAGE): the control redocks its
+# own ligand set and is asked for explicitly. The round-trip split below has to use the
+# same default, or `polyphar-docker run` on a GPU-less host would quietly go further than
+# `polyphar run` does -- it ran the control unasked.
 default_to_index=9
 set_stage() {   # $1 = from|to, $2 = stage name
     _i="$(stage_index "$2")"

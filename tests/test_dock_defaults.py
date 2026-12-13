@@ -194,11 +194,11 @@ def test_export_counts_every_receptor_it_will_prepare_not_just_the_bundles(monke
 # --- the wrapper's stage range must match the CLI's ------------------------------------
 
 def test_the_wrapper_stops_after_dock_like_the_cli_does():
-    """`polyphar run --to` defaults to dock, because stats needs a clinical-guideline
-    positive set only a human can write. The round-trip split in bin/polyphar-docker used
-    the LAST stage as its default instead, so on a GPU-less host `polyphar-docker run`
-    quietly went further than `polyphar run`: it ran control and stats unasked and died in
-    stats' preflight for want of inputs/positive_sets.csv. Found by the subtype runs."""
+    """`polyphar run --to` defaults to dock, because the control redocks its own ligand
+    set through the engine and is asked for explicitly. The round-trip split in
+    bin/polyphar-docker used the LAST stage as its default instead, so on a GPU-less host
+    `polyphar-docker run` quietly went further than `polyphar run`: it ran the control
+    unasked. Found by the subtype runs."""
     from pathlib import Path
 
     from polyphar.stages.run import DEFAULT_TO_STAGE

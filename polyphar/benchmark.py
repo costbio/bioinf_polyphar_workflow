@@ -358,12 +358,12 @@ def run_benchmark(stages, calib, log=print) -> dict:
 # of magnitude cheaper. The stage directory numbers are left as they are — renaming them
 # would invalidate every existing run folder for no gain.
 ORDER = ("ids", "uniprot", "structures", "fix", "pockets", "annotate", "select",
-         "similarity", "ligands", "dock", "control", "stats")
+         "similarity", "ligands", "dock", "control")
 STAGE_DIRS = {"ids": "00_ids", "uniprot": "01_uniprot", "structures": "02_structures",
               "fix": "03_pdbfixer", "pockets": "04_pockets",
               "annotate": "04_pockets/annotation", "select": "06_targets",
               "similarity": "05_similarity", "ligands": "07_docking/library",
-              "dock": "07_docking", "control": "08_control", "stats": "08_stats"}
+              "dock": "07_docking", "control": "08_control"}
 
 
 def completed(layout) -> list[str]:
@@ -525,11 +525,6 @@ def projected_units(stage: str, s: dict) -> WorkUnits | None:
 
         n = round(s["targets"] * s.get("cocrystal_fraction", COCRYSTAL_FRACTION))
         return WorkUnits(round(s["targets"] * n * DEFAULT_REPLICATES), "ligands")
-    if stage == "stats":
-        # one read per target summary plus one per replicate record on disk
-        from polyphar.stages.dock import DEFAULT_REPLICATES
-
-        return WorkUnits(round(s["targets"] * (1 + DEFAULT_REPLICATES)), "target reads")
     raise KeyError(stage)
 
 
