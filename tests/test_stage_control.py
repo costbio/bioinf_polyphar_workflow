@@ -1,14 +1,15 @@
-"""`polyphar control`: the positive control the stats stage already enforces.
+"""`polyphar control`: the positive control's DATA, i.e. the co-crystal label, the ligand
+library and the redocking of it against the whole panel.
 
-The readout maths (self-rank denominator, pose-in-pocket geometry, the JSON `stats`
-accepts) is tested on constructed inputs with no engine and no Open Babel, so it runs in
-any environment. The end-to-end stage test needs Open Babel (the co-crystal SDF) and uses
-tests/fixtures/fake_smina_posed, a stub that writes poses with coordinates.
+Judging those draws (self-rank, redocking RMSD, library percentile at home, the verdict)
+is analysis and lives in the analysis repo, so nothing here tests it. The labelling and
+the path validation are tested on constructed inputs with no engine and no Open Babel, so
+they run in any environment. The end-to-end stage test needs Open Babel (the co-crystal
+SDF) and uses tests/fixtures/fake_smina_posed, a stub that writes poses with coordinates.
 """
 
 import csv
 import json
-import math
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ import pytest
 
 from polyphar.common import RunLayout
 from polyphar import ccd
-from polyphar.stages import control, stats
+from polyphar.stages import control
 
 FIX = Path(__file__).parent / "fixtures"
 RECEPTOR = FIX / "dock_2mjw" / "2mjw_A.pdb"
@@ -43,128 +44,9 @@ class Prog:
 def _args(**kw):
     base = dict(nprocs=2, seed=42, control_replicates=1, threads_per_job=1,
                 unit_timeout=600, engine="smina", search_mode=None, batch_size=None,
-                dry_run=False, no_notify=True,
-                positive_control_out=control.INPUTS_POSITIVE_CONTROL)
+                dry_run=False, no_notify=True)
     base.update(kw)
     return SimpleNamespace(**base)
-
-
-# --- readout 1: the self-rank denominator ------------------------------------------------
-
-def test_self_rank_is_against_the_whole_panel_not_a_subset():
-    """The home pocket's rank is a percentile of EVERY target the ligand was docked
-    against. Best of 100 is 0.005 (top 1%); the same score against 10 targets is 0.05.
-    Shrinking the denominator is exactly how a self-rank is made to look good."""
-    big = {f"t{i}": -1.0 - i * 0.01 for i in range(100)}
-    big["home"] = -9.0                       # better than all 100
-    assert control.self_rank_percentile("home", big) == pytest.approx(0.5 / 101)
-
-    small = {f"t{i}": -1.0 - i * 0.01 for i in range(10)}
-    small["home"] = -9.0
-    assert control.self_rank_percentile("home", small) == pytest.approx(0.5 / 11)
-    # the SAME home score, ranked against 11 instead of 101 targets, is 10x worse
-    assert control.self_rank_percentile("home", small) > 0.04
-
-
-def test_self_rank_of_the_worst_and_of_chance():
-    scores = {f"t{i}": -float(i) for i in range(1, 101)}
-    scores["home"] = 0.0                     # worse than every one of them
-    assert control.self_rank_percentile("home", scores) == pytest.approx(100.5 / 101)
-    # a ligand tied with everything sits at chance, not at the top
-    tied = {f"t{i}": -5.0 for i in range(100)}
-    tied["home"] = -5.0
-    assert control.self_rank_percentile("home", tied) == pytest.approx(0.5)
-
-
-def test_a_ligand_missing_from_any_panel_target_gets_no_self_rank():
-    """Not a smaller denominator: no rank at all, with the reason recorded."""
-    labels = [control.Label("A_P_1", "P1", "04_pockets/P1/a.pdb", "lig1", "LIG", "A", "1",
-                            20, 0.9, Path("x"), ("LIG", "A", "1")),
-              control.Label("B_P_1", "P2", "04_pockets/P2/b.pdb", "lig2", "LIG", "A", "1",
-                            20, 0.9, Path("x"), ("LIG", "A", "1"))]
-    scores = {"A_P_1": {"lig1": -9.0, "lig2": -1.0},
-              "B_P_1": {"lig1": -1.0},          # lig2 missing here
-              "C_P_1": {"lig1": -1.0, "lig2": -1.0}}
-    rows, reasons = control.self_ranks(labels, scores)
-    assert [r["Ligand_ID"] for r in rows] == ["lig1"]
-    assert rows[0]["Panel_Targets"] == 3
-    assert reasons and reasons[0][0] == "lig2" and "no self-rank" in reasons[0][1]
-
-
-# --- readout 2: pose-in-pocket geometry ---------------------------------------------------
-
-def _shell(radius=5.0, centre=(0.0, 0.0, 0.0)):
-    """A cavity lining: atoms on a sphere around `centre`."""
-    out = []
-    for sx in (-1, 1):
-        for k in range(3):
-            p = [centre[0], centre[1], centre[2]]
-            p[k] += sx * radius
-            out.append(tuple(p))
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            for sz in (-1, 1):
-                r = radius / math.sqrt(3)
-                out.append((centre[0] + sx * r, centre[1] + sy * r, centre[2] + sz * r))
-    return out
-
-
-def _box(xyz):
-    lo = [min(c[k] for c in xyz) for k in range(3)]
-    hi = [max(c[k] for c in xyz) for k in range(3)]
-    return (tuple((hi[k] + lo[k]) / 2 for k in range(3)),
-            tuple(hi[k] - lo[k] for k in range(3)))
-
-
-def test_a_pose_in_the_middle_of_the_cavity_is_in_the_pocket():
-    lining = _shell()
-    ok, n_near, asym, why = control.pose_in_pocket((0.0, 0.0, 0.0), lining, *_box(lining))
-    assert ok and why == ""
-    assert n_near == len(lining)
-    assert asym == pytest.approx(0.0, abs=1e-9)
-
-
-def test_a_pose_far_from_the_cavity_is_not_in_the_pocket():
-    lining = _shell()
-    ok, n_near, _asym, why = control.pose_in_pocket((60.0, 0.0, 0.0), lining, *_box(lining))
-    assert not ok
-    assert n_near == 0
-    assert "open space" in why
-
-
-@pytest.mark.parametrize("standoff", [3.2, 3.6, 4.0, 4.5])
-def test_a_pose_on_a_real_surface_patch_is_not_in_the_pocket(standoff):
-    """All of the lining on one side of the centroid: a molecule lying ON the surface,
-    which is the failure mode the asymmetry criterion exists to catch.
-
-    On REAL lining, at a REALISTIC standoff. The original form of this test used a flat
-    synthetic 15-atom patch with the centroid 6.0 A directly above its centre, and no
-    ligand sits 6 A off a surface with nothing else nearby: it proved the criterion rejects
-    a case that cannot occur. On that synthetic geometry the asymmetry is exactly
-    standoff/SHELL_RADIUS, so it does NOT clear MAX_ASYMMETRY below 4 A -- the flat patch
-    never established anything about van der Waals contact. Real lining is not a plane: a
-    centroid 3.2-4.5 A outside the outermost lining atom of the 2mjw pocket sees its
-    neighbours at asymmetry 0.67-0.79 and is rejected across the whole range."""
-    lining = control.pocket_atoms(POCKET, hetatm=True)
-    centre, size = __import__("polyphar.stages.dock", fromlist=["x"]).pocket_box(POCKET)
-    mid = control.centroid(lining)
-    far = max(lining, key=lambda p: math.dist(p, mid))
-    d = math.dist(far, mid)
-    probe = tuple(far[k] + (far[k] - mid[k]) / d * standoff for k in range(3))
-    ok, n_near, asym, why = control.pose_in_pocket(probe, lining, centre, size)
-    assert not ok, f"asymmetry {asym} over {n_near} lining atoms"
-    assert asym > control.MAX_ASYMMETRY
-    assert "surface patch" in why
-
-
-def test_a_pose_pressed_against_a_box_face_is_not_in_the_pocket():
-    lining = _shell()
-    centre, size = _box(lining)
-    # enclosed enough to pass the asymmetry test, but hard against the +x face
-    on_face = (size[0] / 2 - 0.1, 0.0, 0.0)
-    ok, _n, asym, why = control.pose_in_pocket(on_face, lining, centre, size)
-    assert not ok and "box edge" in why
-    assert asym <= control.MAX_ASYMMETRY      # the EDGE test is what rejected it
 
 
 def test_the_best_pose_is_chosen_on_score_not_on_record_order(tmp_path):
@@ -178,94 +60,6 @@ def test_the_best_pose_is_chosen_on_score_not_on_record_order(tmp_path):
     assert best["L1"][0] == -7.0
     assert best["L1"][1] == [(1.0, 0.0, 0.0, "C")]
     assert best["L1"][2] == ""
-
-
-# --- the JSON `stats` accepts --------------------------------------------------------------
-
-def _rank_rows(n, percentile):
-    return [{"Ligand_ID": f"l{i}", "Ligand": "LIG", "Home_Target": f"t{i}",
-             "Home_Score": -9.0, "Best_Score": -9.0, "Panel_Targets": 200,
-             "Self_Rank": 1, "Self_Rank_Percentile": percentile} for i in range(n)]
-
-
-def _pose_rows(n_in, n_out, self_pairs=0, rmsd=0.5):
-    """`self_pairs` of the in-pocket rows are ALSO self pairs carrying an RMSD, which is
-    what readout 2 gates on; the rest are the non-cognate pairs, which carry none."""
-    rows = [{"Target": f"t{i}", "Ligand_ID": f"l{i}", "Score": -9.0, "In_Pocket": True,
-             "Contact_Fraction": 0.9,
-             "Self_Pair": i < self_pairs,
-             "RMSD": rmsd if i < self_pairs else "",
-             "Redock_Success": (rmsd <= control.REDOCK_RMSD_MAX) if i < self_pairs else ""}
-            for i in range(n_in)]
-    rows += [{"Target": f"u{i}", "Ligand_ID": f"l{i}", "Score": -1.0, "In_Pocket": False,
-              "Contact_Fraction": 0.1, "Self_Pair": False, "RMSD": "",
-              "Redock_Success": ""} for i in range(n_out)]
-    return rows
-
-
-def _lib_rows(n, pct=0.01):
-    return [{"Ligand_ID": f"l{i}", "Ligand": "LIG", "Home_Target": f"t{i}",
-             "Control_Score": -9.0, "Library_Ligands": 1960, "Better_In_Library": 10,
-             "Percentile": pct, "Top_Decile": pct <= control.TOP_DECILE, "Reason": ""}
-            for i in range(n)]
-
-
-def _result(n=20, percentile=0.004, n_in=85, n_out=15, self_pairs=20, rmsd=0.5,
-            lib_pct=0.01, n_panel=200, n_total=200):
-    return control.positive_control_json(
-        _rank_rows(n, percentile), _pose_rows(n_in, n_out, self_pairs, rmsd), [],
-        n_panel, "polyphar control: a test",
-        lib_rows=_lib_rows(n, lib_pct), n_panel_total=n_total)
-
-
-def test_a_passing_control_validates_against_what_stats_accepts(tmp_path):
-    result = _result()
-    path = tmp_path / "positive_control.json"
-    path.write_text(json.dumps(result))
-    verdict, detail = stats.positive_control_verdict(path)
-    assert verdict == "yes"
-    # the loop the task asked to close: a passing control that states no `source` makes
-    # `stats` write a failed.tsv line. This one states one.
-    assert detail["source"].startswith("polyphar control")
-    assert result["n_redocked"] == 20
-    assert result["median_self_rank_percentile"] == pytest.approx(0.004)
-    assert result["redock_rmsd_success_fraction"] == pytest.approx(1.0)
-    assert result["library_top_decile_fraction"] == pytest.approx(1.0)
-    assert result["pose_in_pocket_fraction"] == pytest.approx(0.85)
-
-
-def test_a_failing_control_is_uninterpretable_not_a_near_miss(tmp_path):
-    result = _result(percentile=0.4, n_in=50, n_out=50, rmsd=9.0, lib_pct=0.8)
-    path = tmp_path / "positive_control.json"
-    path.write_text(json.dumps(result))
-    verdict, _ = stats.positive_control_verdict(path)
-    assert verdict.startswith("no:")
-    assert "UNINTERPRETABLE" in verdict
-
-
-def test_every_readout_the_json_reports_is_a_fraction_in_range():
-    """stats range-checks both gated readouts and refuses anything outside [0, 1]; a
-    percentile or a fraction produced here can never be out of range."""
-    result = _result(n=7, percentile=0.03, n_in=3, n_out=4, self_pairs=3)
-    for key in ("median_self_rank_percentile", "redock_rmsd_success_fraction",
-                "library_top_decile_fraction", "pose_in_pocket_fraction"):
-        assert 0.0 <= result[key] <= 1.0 and not isinstance(result[key], bool)
-    sr = result["self_rank"]
-    assert 0.0 <= sr["fraction_top_1pct"] <= 1.0
-    assert 0.0 <= sr["fraction_top_5pct"] <= 1.0 and sr["fraction_top_5pct"] == 1.0
-
-
-def test_the_caveat_travels_with_the_number():
-    """It is quoted by people who did not read the code, so it is IN the result, not only
-    in a docstring: the JSON and the summary both carry it."""
-    result = _result(n=5, percentile=0.01, n_in=9, n_out=1, self_pairs=5)
-    for phrase in ("solved apo", "LARGE", "WELL-STUDIED", "NOT AN OPTIMISATION TARGET",
-                   "HOLO", "EASIEST BENCHMARK", "pseudouridine", "WHAT A PASS LICENSES",
-                   "+0.33 kcal/mol smina offset, which cancels exactly"):
-        assert phrase in result["caveat"]
-    md = control.summary_markdown(result, {"verdict": "yes", **stats.THRESHOLDS})
-    assert result["caveat"] in md
-    assert "## Caveat" in md
 
 
 # --- labelling ------------------------------------------------------------------------------
@@ -437,31 +231,14 @@ def run_folder(tmp_path, monkeypatch):
         "Receptor_Path": ["03_pdbfixer/P25815/2mjw_A.pdb",
                           "02_structures/P01350/AF-P01350-F1.pdb"],
         "Is_Hub": [True, False]}).to_csv(layout.final_targets_csv, index=False)
-    # a production library, for readout 3 (the control's score against the library's at the
-    # same target). `production_docking` runs it; the bare fixture deliberately does not,
-    # so the "readout 3 is unavailable" path is exercised too.
+    # a source library, so `dock._raw_library_path` resolves for the production layout
+    # the control's own docking is compared against by an analysis
     layout.inputs.mkdir(parents=True, exist_ok=True)
     (layout.inputs / "e-Drug3D_2083.sdf").write_text("".join(
         f"MOL{i}\n  test\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n"
         f"    0.0000    0.0000    0.0000 C   0  0  0  0  0  0\nM  END\n"
         f"> <ID>\n{i + 1}\n\n> <name>\ndrug{i}\n\n$$$$\n" for i in range(12)))
     return layout
-
-
-def production_docking(layout):
-    """Run `dock` on the fixture's tiny production library, so 07_docking exists."""
-    from polyphar.stages import dock
-
-    dock.run(layout, SimpleNamespace(
-        nprocs=1, seed=42, replicates=1, threads_per_job=1, unit_timeout=600,
-        engine="smina", search_mode=None, batch_size=None, poses=dock.POSES_FIRST,
-        library=dock.DEFAULT_LIBRARY, dry_run=False, no_notify=True), Prog())
-
-
-@pytest.fixture
-def docked_run_folder(run_folder):
-    production_docking(run_folder)
-    return run_folder
 
 
 def test_labels_only_the_experimental_target(run_folder):
@@ -476,138 +253,37 @@ def test_labels_only_the_experimental_target(run_folder):
 
 
 @pytest.mark.openbabel
-def test_the_stage_redocks_the_label_and_writes_the_file_stats_reads(run_folder):
+def test_the_stage_redocks_the_label_against_the_whole_panel(run_folder):
     layout = run_folder
     counts = control.run(layout, _args(), Prog())
     d = control.stage_dir(layout)
 
     assert counts["labelled"] == 1 and counts["ligands"] == 1
-    assert counts["panel_targets"] == 2 and counts["panel_targets_scored"] == 2
-    assert counts["self_ranked"] == 1
-    # one best pose per (target, ligand): the whole panel, not only the home target
-    assert counts["poses"] == 2
+    assert counts["panel_targets"] == 2
 
     # the docking went to 08_control/docking, NOT to 07_docking
     assert (d / "docking" / "manifest.json").is_file()
     assert not layout.docking.exists()
     assert (layout.run_dir / control.LIBRARY).is_file()
+    # one per-target summary and one poses.sdf per panel target: the whole panel, not only
+    # the home target. These are what an analysis reads.
+    for target in ("2mjw_A_P_1", "AF-P01350-F1_P_1"):
+        assert (d / "docking" / f"df_results_{target}.csv").is_file()
+        assert (d / "docking" / target / "poses.sdf").is_file()
 
-    installed = layout.run_dir / control.INPUTS_POSITIVE_CONTROL
-    result = json.loads(installed.read_text())
-    assert result == json.loads((d / control.POSITIVE_CONTROL).read_text())
-    assert result["n_redocked"] == 1
-    assert result["source"].startswith("polyphar control")
-    assert result["caveat"] == control.CAVEAT
-    # the home target scores best (FAKE_POSE_BEST_RECEPTOR=2mjw), so the self-rank is the
-    # best available on a two-target panel
-    assert result["median_self_rank_percentile"] == pytest.approx(0.25)
-    assert result["pose_in_pocket_fraction"] == 1.0
-    # the stub echoes the ligand's own coordinates, so the self pair is recovered exactly
-    assert result["redock_rmsd_success_fraction"] == 1.0
-    assert result["n_redock_rmsd"] == 1 and result["redock_rmsd"]["median_rmsd"] == 0.0
-    # the whole panel is scored, and both numbers are in the JSON, not only the manifest
-    assert result["panel_targets_scored"] == 2 and result["panel_targets_total"] == 2
-    assert result["panel_scored_fraction"] == 1.0
-    # ... and `stats` reads it, which is the loop this stage closes. On ONE ligand it is
-    # `unknown`, not `no` and certainly not `yes`: n = 1 is not evidence either way.
-    verdict, detail = stats.positive_control_verdict(installed)
-    assert verdict.startswith("unknown:")
-    assert f"minimum of {stats.MIN_SELF_RANK_N}" in verdict
-    assert "source" in detail
-    assert (d / "summary.md").is_file() and control.CAVEAT in (d / "summary.md").read_text()
+    rows = list(csv.DictReader((d / "labels.csv").open()))
+    assert [r["Target"] for r in rows] == ["2mjw_A_P_1", "AF-P01350-F1_P_1"]
+    assert rows[0]["Redocked"] == "True" and rows[1]["Redocked"] == "False"
+
+    # the stage WRITES no readout and no verdict: those moved to the analysis repo
+    assert not (layout.run_dir / "inputs/positive_control.json").exists()
+    for gone in ("positive_control.json", "summary.md", "self_rank.csv",
+                 "pose_in_pocket.csv", "library_percentile.csv"):
+        assert not (d / gone).exists()
+    # and it says so in the manifest, so a reader can date any readout found beside it
+    manifest = json.loads((d / "manifest.json").read_text())
+    assert manifest["readouts"] == "moved-to-analysis-repo"
     assert (d / "manifest.json").is_file()    # written last
-
-
-@pytest.mark.openbabel
-def test_poses_outside_the_cavity_lower_the_fraction(run_folder, monkeypatch):
-    layout = run_folder
-    labels, _ = control.label_targets(layout, __import__(
-        "polyphar.stages.dock", fromlist=["x"]).read_targets(layout))
-    monkeypatch.setenv("FAKE_POSE_OUTSIDE_IDS", labels[0].ligand_id)
-    counts = control.run(layout, _args(), Prog())
-    assert counts["poses"] == 2
-    assert counts["pose_in_pocket_fraction"] == 0.0
-    result = json.loads((layout.run_dir
-                         / control.INPUTS_POSITIVE_CONTROL).read_text())
-    assert result["pose_in_pocket"]["n_in_pocket"] == 0
-    # a pose 1000 A away is also a failed redocking
-    assert result["redock_rmsd_success_fraction"] == 0.0
-
-
-@pytest.mark.openbabel
-def test_a_pose_beyond_two_angstrom_is_not_a_recovered_pose(run_folder, monkeypatch):
-    """The gate, exercised on both sides. Pose-in-pocket cannot tell these apart -- a
-    displacement of 1.9 A and one of 2.1 A are both well inside the cavity -- which is
-    why it was not the right readout to gate on."""
-    layout, run = run_folder, run_folder.run_dir
-    import shutil as sh
-
-    monkeypatch.setenv("FAKE_POSE_RMSD", "1.9")
-    control.run(layout, _args(), Prog())
-    near = json.loads((run / control.INPUTS_POSITIVE_CONTROL).read_text())
-    assert near["redock_rmsd_success_fraction"] == 1.0
-    assert near["redock_rmsd"]["median_rmsd"] == pytest.approx(1.9)
-    assert near["pose_in_pocket_fraction"] == 1.0
-
-    sh.rmtree(control.stage_dir(layout))
-    (run / control.LIBRARY).unlink()
-    monkeypatch.setenv("FAKE_POSE_RMSD", "2.1")
-    control.run(layout, _args(), Prog())
-    far = json.loads((run / control.INPUTS_POSITIVE_CONTROL).read_text())
-    assert far["redock_rmsd_success_fraction"] == 0.0
-    assert far["redock_rmsd"]["median_rmsd"] == pytest.approx(2.1)
-    # ... and the descriptive readout is blind to the difference
-    assert far["pose_in_pocket_fraction"] == near["pose_in_pocket_fraction"] == 1.0
-
-
-@pytest.mark.openbabel
-def test_readout_three_compares_against_the_production_library_at_the_same_target(
-        docked_run_folder, monkeypatch):
-    """`M` is within-target across ligands; the self-rank is its transpose. The third
-    readout is the axis `M` is built on, and it is free: same receptor, same box, same
-    engine, only the ligand set differs."""
-    layout = docked_run_folder
-    labels, _ = control.label_targets(layout, __import__(
-        "polyphar.stages.dock", fromlist=["x"]).read_targets(layout))
-    monkeypatch.setenv("FAKE_POSE_STRONG_IDS", labels[0].ligand_id)
-    counts = control.run(layout, _args(), Prog())
-    assert counts["library_percentiles"] == 1
-    result = json.loads((layout.run_dir
-                         / control.INPUTS_POSITIVE_CONTROL).read_text())
-    lp = result["library_percentile"]
-    assert lp["n_ligands"] == 1 and lp["n_top_decile"] == 1
-    assert result["library_top_decile_fraction"] == 1.0
-    rows = list(csv.DictReader(
-        (control.stage_dir(layout) / "library_percentile.csv").open()))
-    assert rows[0]["Home_Target"] == "2mjw_A_P_1"
-    assert int(rows[0]["Library_Ligands"]) == 12 and rows[0]["Top_Decile"] == "True"
-
-
-@pytest.mark.openbabel
-def test_a_control_ligand_the_library_beats_at_home_fails_readout_three(docked_run_folder):
-    """Without the bonus the control ligand is mid-pack among the library at its own
-    pocket, and that is a failing readout 3 -- the number `M` needs."""
-    layout = docked_run_folder
-    control.run(layout, _args(), Prog())
-    result = json.loads((layout.run_dir
-                         / control.INPUTS_POSITIVE_CONTROL).read_text())
-    assert result["library_top_decile_fraction"] == 0.0
-    assert result["library_percentile"]["median_percentile"] > control.TOP_DECILE
-
-
-@pytest.mark.openbabel
-def test_readout_three_is_unavailable_without_a_production_docking(run_folder):
-    """No 07_docking: the readout is not silently 0 of 0 reported as a pass. n is 0, and
-    `stats` says `unknown`."""
-    layout = run_folder
-    counts = control.run(layout, _args(), Prog())
-    assert counts["library_percentiles"] == 0
-    installed = layout.run_dir / control.INPUTS_POSITIVE_CONTROL
-    assert json.loads(installed.read_text())["n_library_percentile"] == 0
-    verdict, _ = stats.positive_control_verdict(installed)
-    assert verdict.startswith("unknown:") and "library percentile" in verdict
-    failed = (control.stage_dir(layout) / "failed.tsv").read_text()
-    assert "df_results" in failed
 
 
 @pytest.mark.openbabel
@@ -623,7 +299,7 @@ def test_resume_reports_zero_units_and_rewrites_nothing(run_folder):
     prog = Prog()
     counts = control.run(layout, args, prog)
     assert prog.calls == []                   # nothing was docked again
-    assert counts["self_ranked"] == 1         # the finished counts come back
+    assert counts["ligands"] == 1              # the finished counts come back
     assert {p.name: p.read_bytes() for p in d.glob("*") if p.is_file()} == before
 
 
@@ -631,9 +307,16 @@ def test_resume_reports_zero_units_and_rewrites_nothing(run_folder):
 def test_nprocs_does_not_change_the_result(run_folder, tmp_path):
     import os
 
+    def outputs(run: Path) -> dict:
+        d = control.stage_dir(RunLayout(run))
+        return {"labels": (d / "labels.csv").read_text(),
+                "library": (run / control.LIBRARY).read_bytes(),
+                "scores": sorted((p.name, p.read_text())
+                                 for p in (d / "docking").glob("df_results_*.csv"))}
+
     layout = run_folder
     control.run(layout, _args(nprocs=1), Prog())
-    one = (layout.run_dir / control.INPUTS_POSITIVE_CONTROL).read_text()
+    one = outputs(layout.run_dir)
 
     other = tmp_path / "run4"
     shutil.copytree(layout.run_dir, other)
@@ -641,48 +324,60 @@ def test_nprocs_does_not_change_the_result(run_folder, tmp_path):
         shutil.rmtree(stale)
     os.remove(other / control.LIBRARY)
     control.run(RunLayout(other), _args(nprocs=4), Prog())
-    assert (other / control.INPUTS_POSITIVE_CONTROL).read_text() == one
+    assert outputs(other) == one
 
 
 @pytest.mark.openbabel
 def test_a_panel_with_no_co_crystal_ligand_writes_no_passing_control(run_folder):
-    """A control that cannot be produced must not leave behind something `stats` can read
-    as a pass: no JSON at all, so stats says "unknown: not run", which is the truth."""
+    """A control that cannot be produced must not leave behind something an analysis can
+    read as a pass: no control draws and no JSON at all, which is the truth."""
     layout = run_folder
     (layout.run_dir / "02_structures/P25815/2mjw_A.pdb").write_text(
         RECEPTOR.read_text())                 # the planted ligand is gone
     counts = control.run(layout, _args(), Prog())
     assert counts["labelled"] == 0 and counts["failed"] == 1
-    installed = layout.run_dir / control.INPUTS_POSITIVE_CONTROL
-    assert not installed.exists()
-    verdict, _ = stats.positive_control_verdict(installed)
-    assert verdict.startswith("unknown:")
+    assert not (layout.run_dir / "inputs/positive_control.json").exists()
     failed = (control.stage_dir(layout) / "failed.tsv").read_text()
     assert "not a control that passed" in failed
 
 
 @pytest.mark.openbabel
-def test_a_stale_passing_control_is_removed_when_the_control_cannot_be_produced(run_folder):
+def test_a_readout_from_an_earlier_version_is_never_destroyed(run_folder):
+    """The readouts moved to the analysis repo, so this stage does not write them -- and it
+    must not DELETE them either. On a finished run those files are the only copy of
+    readouts computed from draws that cost GPU-days, and the analysis repo reads
+    08_control/ as an input. An earlier revision of the split unlinked them here, which
+    silently destroyed the real run's positive control.
+
+    Staleness is handled by dating, not deleting: the manifest records that this stage no
+    longer produces readouts."""
     layout = run_folder
+    installed = layout.run_dir / "inputs/positive_control.json"
+    installed.parent.mkdir(parents=True, exist_ok=True)
+    installed.write_text('{"median_self_rank_percentile": 0.0295}')
+    d = control.stage_dir(layout)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "positive_control.json").write_text('{"median_self_rank_percentile": 0.0295}')
+    (d / "summary.md").write_text("# an earlier verdict\n")
+    (d / "self_rank.csv").write_text("Target,SelfRankPercentile\n")
     control.run(layout, _args(), Prog())
-    installed = layout.run_dir / control.INPUTS_POSITIVE_CONTROL
-    assert installed.is_file()
-    shutil.rmtree(control.stage_dir(layout))
-    (layout.run_dir / control.LIBRARY).unlink()
-    (layout.run_dir / "02_structures/P25815/2mjw_A.pdb").write_text(RECEPTOR.read_text())
-    control.run(layout, _args(), Prog())
-    assert not installed.exists()
+    assert json.loads(installed.read_text())["median_self_rank_percentile"] == 0.0295
+    assert json.loads((d / "positive_control.json").read_text())[
+        "median_self_rank_percentile"] == 0.0295
+    assert (d / "summary.md").read_text() == "# an earlier verdict\n"
+    assert (d / "self_rank.csv").is_file()
+    assert json.loads((d / "manifest.json").read_text())[
+        "readouts"] == "moved-to-analysis-repo"
 
 
 # --- wiring -------------------------------------------------------------------------------
 
-def test_control_is_a_stage_between_dock_and_stats():
-    """It must be in ORDER, or `polyphar run --to stats` would skip the control the stats
-    stage then reports as "not run"."""
+def test_control_is_the_stage_after_dock():
+    """It must be in ORDER, or `polyphar run --to control` could not reach it."""
     from polyphar.benchmark import ORDER, STAGE_DIRS
 
-    assert ORDER.index("dock") < ORDER.index("control") < ORDER.index("stats")
-    assert ORDER[-1] == "stats"
+    assert ORDER.index("dock") < ORDER.index("control")
+    assert ORDER[-1] == "control"
     assert STAGE_DIRS["control"] == control.DIRNAME
 
 
@@ -700,7 +395,7 @@ def test_run_merges_dock_and_control_options_without_a_clash():
     dock's engine options by calling the same code, so the merge must succeed."""
     from polyphar.cli import build_parser
 
-    args = build_parser().parse_args(["run", "--run-dir", "/tmp/x", "--to", "stats"])
+    args = build_parser().parse_args(["run", "--run-dir", "/tmp/x", "--to", "control"])
     assert args.replicates == 3 and args.control_replicates == 1
 
 def test_the_control_estimate_uses_docks_calibrated_rate():
@@ -710,91 +405,14 @@ def test_the_control_estimate_uses_docks_calibrated_rate():
 
 
 def test_the_control_forces_replicate_zero_poses():
-    """Readout 2 reads replicate 0's poses, so the pose policy is not the caller's to
-    lower."""
+    """A redocking RMSD is measured on replicate 0's poses, so the pose policy is not the
+    caller's to lower."""
     from polyphar.stages import dock
 
     assert control.dock_args(_args(poses="none")).poses == dock.POSES_FIRST
 
 
-# --- P2: a non-finite score can never produce a passing rank -------------------------------
-
-def test_a_non_finite_score_is_refused_not_ranked_as_the_best():
-    """NaN compares false against everything: `better` counts 0 and `ties` counts only
-    itself, so a NaN HOME score used to come out at percentile 0.0 -- better than the best
-    achievable 0.5/N -- and an all-NaN matrix read as a perfect control, verdict `yes`."""
-    nan = float("nan")
-    scores = {f"T{i}": float(i) for i in range(100)}
-    scores["T0"] = nan
-    with pytest.raises(ValueError, match="non-finite"):
-        control.self_rank_percentile("T0", scores)
-    with pytest.raises(ValueError, match="non-finite"):
-        control.self_rank_percentile("T0", {f"T{i}": nan for i in range(100)})
-    # a non-finite COMPETITOR is refused too: it corrupts the ranking around it
-    with pytest.raises(ValueError, match="non-finite"):
-        control.self_rank_percentile("T0", {"T0": -9.0, "T1": nan, "T2": -1.0})
-
-
-def test_the_control_reads_df_results_through_the_one_reader(run_folder):
-    """There is one df_results reader in this repo and it already rejects non-finite
-    scores, saying so in its docstring. The control used to do its own pd.read_csv +
-    float()."""
-    from polyphar.stages import stats
-
-    layout = run_folder
-    ctrl = control.ControlLayout(layout.run_dir)
-    ctrl.docking.mkdir(parents=True, exist_ok=True)
-    (ctrl.docking / "df_results_2mjw_A_P_1.csv").write_text(
-        "ID,score_min\nbad,nan\ngood,-7.0\n")
-    (ctrl.docking / "df_results_AF-P01350-F1_P_1.csv").write_text(
-        "ID,score_min\nbad,-1.0\ngood,-1.0\n")
-    from polyphar.stages import dock
-
-    scores, reasons = control._summary_scores(layout, dock.read_targets(layout))
-    assert scores["2mjw_A_P_1"] == {"good": -7.0}        # the NaN row is gone
-    assert any("not finite" in why for _item, why in reasons)
-    # ... and the ligand that lost its score gets no rank at all, rather than a short one
-    labels = [control.Label("2mjw_A_P_1", "P25815", "p", "bad", "LIG", "A", "1", 20, 0.9,
-                            Path("x"), ("LIG", "A", "1"))]
-    rows, why = control.self_ranks(labels, scores)
-    assert rows == [] and "no self-rank" in why[0][1]
-    assert stats.read_df_results is not None   # the reader this stage now shares
-
-
-# --- P4: the denominator is stated, not implied --------------------------------------------
-
-def test_the_source_sentence_does_not_say_all_of_a_shrunken_panel():
-    """"redocked against all 382 panel targets" is the sentence a reviewer quotes. When
-    100 of 482 failed, it has to say so."""
-    args = _args()
-    dargs = control.dock_args(args)
-    layout = RunLayout(Path("/tmp/nonexistent-run"))
-    whole = control._source(layout, args, dargs, 24, 482, 482)
-    part = control._source(layout, args, dargs, 24, 382, 482)
-    assert "against all 482 of the panel's 482 targets" in whole
-    assert "against 382 of the panel's 482 targets" in part
-    assert "all 382" not in part
-
-
-def test_the_json_carries_both_the_scored_and_the_total_target_count():
-    res = _result(n_panel=382, n_total=482)
-    assert res["panel_targets_scored"] == 382 and res["panel_targets_total"] == 482
-    assert res["panel_scored_fraction"] == pytest.approx(382 / 482)
-    # the worst case if every unscored target had beaten the home pocket
-    assert res["self_rank"]["median_percentile_adversarial"] == pytest.approx(
-        (0.004 * 382 + 100) / 482)
-
-
-def test_a_half_scored_panel_is_unknown_not_a_pass(tmp_path):
-    p = tmp_path / "pc.json"
-    p.write_text(json.dumps(_result(n_panel=382, n_total=482)))
-    verdict, _ = stats.positive_control_verdict(p)
-    assert verdict.startswith("unknown:") and "382" in verdict and "482" in verdict
-    p.write_text(json.dumps(_result(n_panel=482, n_total=482)))
-    assert stats.positive_control_verdict(p)[0] == "yes"
-
-
-# --- P8: one physical ligand, one readout --------------------------------------------------
+# --- P8: one physical ligand, one label ---------------------------------------------------
 
 def test_a_ligand_filling_a_pocket_and_its_subpocket_is_counted_once(run_folder):
     """DoGSiteScorer reports nested subpockets, and a ligand in a parent pocket usually
@@ -821,85 +439,7 @@ def test_a_ligand_filling_a_pocket_and_its_subpocket_is_counted_once(run_folder)
     assert any("counted once" in why for _t, why in unlabelled)
 
 
-def test_an_unreadable_pose_counts_against_the_readout_not_out_of_it(tmp_path):
-    """A V3000 record parses to 0 atoms. Dropping it from BOTH the numerator and the
-    denominator is the same shape of error as excluding a failed target from everyone's
-    denominator."""
-    rec = ("EDRUG3D_L1\n t\n\n  0  0  0  0  0  0  0  0  0  0999 V3000\n"
-           "M  V30 BEGIN CTAB\nM  END\n> <minimizedAffinity>\n-9.0\n\n$$$$\n")
-    sdf = tmp_path / "poses.sdf"
-    sdf.write_text(rec)
-    best = control.best_poses(sdf, "minimizedAffinity")
-    assert best["L1"][1] == [] and "V3000" in best["L1"][2]
-    # and the JSON counts it: 1 pose, 0 in pocket, 0 redocking successes
-    rows = [{"Target": "t", "Ligand_ID": "L1", "Score": -9.0, "In_Pocket": False,
-             "Self_Pair": True, "RMSD": "", "Redock_Success": False, "Reason": "V3000"}]
-    res = control.positive_control_json(_rank_rows(12, 0.01), rows, [], 10,
-                                        "t", lib_rows=_lib_rows(12), n_panel_total=10)
-    assert res["pose_in_pocket"]["n_poses"] == 1
-    assert res["pose_in_pocket_fraction"] == 0.0
-    assert res["n_redock_rmsd"] == 1 and res["redock_rmsd_success_fraction"] == 0.0
-    assert res["redock_rmsd"]["n_unmeasurable"] == 1
-
-
-# --- the RMSD itself -----------------------------------------------------------------------
-
-def test_the_rmsd_is_symmetry_insensitive_and_needs_no_superposition():
-    ref = [(0.0, 0.0, 0.0, "C"), (1.4, 0.0, 0.0, "C"), (0.0, 1.4, 0.0, "N")]
-    assert control.symmetry_insensitive_rmsd(list(reversed(ref)), ref) == 0.0
-    # two interchangeable carbons swapped: order-preserving RMSD would be 1.4, this is 0
-    swapped = [ref[1], ref[0], ref[2]]
-    assert control.symmetry_insensitive_rmsd(swapped, ref) == 0.0
-    # ... but an element is never matched to a different element
-    wrong = [(0.0, 1.4, 0.0, "C"), (1.4, 0.0, 0.0, "C"), (0.0, 0.0, 0.0, "N")]
-    assert control.symmetry_insensitive_rmsd(wrong, ref) > 1.0
-    # a rigid 3 A translation is 3 A: nothing is superposed away
-    moved = [(x + 3.0, y, z, e) for x, y, z, e in ref]
-    assert control.symmetry_insensitive_rmsd(moved, ref) == pytest.approx(3.0)
-    with pytest.raises(ValueError, match="composition differs"):
-        control.symmetry_insensitive_rmsd(ref[:2], ref)
-
-
 # --- P7: wiring ------------------------------------------------------------------------------
-
-def test_the_positive_control_out_path_cannot_overwrite_another_stages_file():
-    """It is a path the stage overwrites and, on a failing control, UNLINKS. Unvalidated,
-    `--positive-control-out 07_docking/manifest.json` deleted the docking manifest."""
-    import argparse
-
-    for bad in ("07_docking/manifest.json", "../escape.json", "/etc/passwd",
-                "inputs/../../x.json", "inputs/notes.txt", "08_control/manifest.json",
-                "02_structures/P1/x.json"):
-        with pytest.raises(argparse.ArgumentTypeError):
-            control.out_path(bad)
-    for good in ("inputs/positive_control.json", "08_control/positive_control.json",
-                 "inputs/sub/pc.json"):
-        assert control.out_path(good) == good
-
-
-def test_run_refuses_a_bad_positive_control_out_before_touching_anything(run_folder):
-    import argparse
-
-    layout = run_folder
-    victim = layout.run_dir / "07_docking" / "manifest.json"
-    victim.parent.mkdir(parents=True, exist_ok=True)
-    victim.write_text("{}")
-    with pytest.raises(argparse.ArgumentTypeError):
-        control.run(layout, _args(positive_control_out="07_docking/manifest.json"), Prog())
-    assert victim.is_file()
-
-
-def test_the_cli_rejects_a_bad_positive_control_out():
-    from polyphar.cli import build_parser
-
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(["control", "--run-dir", "/tmp/x",
-                                   "--positive-control-out", "07_docking/manifest.json"])
-
-
-def test_the_installed_path_is_the_one_stats_reads_not_a_second_literal():
-    assert control.INPUTS_POSITIVE_CONTROL == stats.POSITIVE_CONTROL
-
 
 @pytest.mark.openbabel
 def test_the_control_reports_its_own_docking_failures(run_folder):
@@ -1036,8 +576,8 @@ def test_a_host_with_no_engine_prepares_the_library_and_stops(run_folder, monkey
     said = " ".join(prog.notes)
     assert "dock-export --control" in said and lib.name in said
 
-    # and it left no stale PASS behind for stats to read
-    assert not (layout.run_dir / control.INPUTS_POSITIVE_CONTROL).exists()
+    # and it wrote no verdict of its own for an analysis to read
+    assert not (layout.run_dir / "inputs/positive_control.json").exists()
 
 
 CCD_CIF = """data_XYZ
@@ -1134,7 +674,7 @@ def test_a_prepared_only_manifest_is_not_a_finished_stage(run_folder, monkeypatc
     engine, and `_finished` compared only the fingerprint. So the second `polyphar control`
     -- the one the first run's own message instructs the operator to run after merging the
     GPU bundle -- short-circuited and returned the prepared-only counts. On net1 that left
-    inputs/positive_control.json unwritten with all 475 draws complete on disk.
+    the stage unfinished with all 475 draws complete on disk.
     """
     from polyphar.stages import dock
     from polyphar.stages import dock_unidock as unidock
@@ -1156,20 +696,19 @@ def test_a_prepared_only_manifest_is_not_a_finished_stage(run_folder, monkeypatc
     # and `run`'s own gate -- 0 units + a manifest = skipped -- must not close it either.
     # Fixing only _finished moved the skip one layer out instead of removing it: after the
     # merge there are 0 units left, so this hook is the only thing that reaches the
-    # readout pass from `polyphar run`.
+    # finishing pass from `polyphar run`.
     assert control.needs_rerun(layout, args)
 
 
 @pytest.mark.openbabel
-def test_the_readouts_are_computed_on_a_host_with_no_engine_once_the_draws_exist(
+def test_the_stage_finishes_on_a_host_with_no_engine_once_the_draws_exist(
         run_folder, monkeypatch):
-    """The second half of the GPU-less path: merge happened, now compute.
+    """The second half of the GPU-less path: merge happened, now finish.
 
-    The readouts are pure file reading -- self_rank.csv, the poses, library_percentile.csv
-    all come off disk -- so once every replicate is recorded the engine is irrelevant.
-    `control` demanded one anyway, and `dock.run` demanded one again whenever execute was
-    true, so the stage prepared, exported and merged and then refused the one step it had
-    every input for. This is the whole round trip's last leg.
+    With every replicate recorded there is nothing left to execute, so the engine is
+    irrelevant. `control` demanded one anyway, and `dock.run` demanded one again whenever
+    execute was true, so the stage prepared, exported and merged and then refused the one
+    step it had every input for. This is the whole round trip's last leg.
     """
     from polyphar.stages import dock
     from polyphar.stages import dock_unidock as unidock
@@ -1178,15 +717,12 @@ def test_the_readouts_are_computed_on_a_host_with_no_engine_once_the_draws_exist
     args = _args()
     control.run(layout, args, Prog())          # stands in for export -> worker -> merge
     d = control.stage_dir(layout)
-    installed = layout.run_dir / control.INPUTS_POSITIVE_CONTROL
-    expected = json.loads(installed.read_text())
+    labels = (d / "labels.csv").read_text()
     lib = control.library_path(layout)
     lib_bytes = lib.read_bytes()
 
-    # back to the state POSEIDON was in: the draws are on disk, the readouts are not
+    # back to the state POSEIDON was in: the draws are on disk, the stage is not closed
     (d / "manifest.json").unlink()
-    (d / control.POSITIVE_CONTROL).unlink()
-    installed.unlink()
     assert (d / "docking" / "manifest.json").is_file()
 
     # and now the host has no engine at all
@@ -1198,11 +734,12 @@ def test_the_readouts_are_computed_on_a_host_with_no_engine_once_the_draws_exist
 
     assert not counts.get("prepared_only"), "it stopped again with nothing left to dock"
     assert prog.calls == [], "it re-docked draws that were already recorded"
-    assert json.loads(installed.read_text()) == expected
-    assert counts["self_ranked"] == 1 and counts["poses"] == 2
+    assert counts["ligands"] == 1 and counts["panel_targets"] == 2
+    assert (d / "manifest.json").is_file()
+    assert (d / "labels.csv").read_text() == labels
     # the rewrite must not move the library hash, or every recorded unit key would change
     assert lib.read_bytes() == lib_bytes
-    # and now that the readouts exist, the stage is genuinely done: no rerun is demanded
+    # and now that the stage is closed, no rerun is demanded
     assert control.needs_rerun(layout, args) is None
 
 

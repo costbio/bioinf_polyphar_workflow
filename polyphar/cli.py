@@ -48,11 +48,8 @@ STAGES = {
     "dock-merge": ("polyphar.stages.dock_merge",
                    "fold a worked dock bundle's results into the run folder"),
     "control": ("polyphar.stages.control",
-                "positive control: redock the co-crystal ligands (self-rank, "
-                "redocking RMSD, library percentile at home) and write "
-                "inputs/positive_control.json"),
-    "stats": ("polyphar.stages.stats",
-              "the cumulative weak-binding test (percentiles, M, permutation)"),
+                "positive control: label the panel's co-crystal ligands and redock them "
+                "against the whole panel (08_control/)"),
     "run": ("polyphar.stages.run", "run all stages in order"),
     "estimate": ("polyphar.stages.estimate", "print ETA for the next and later stages"),
     "benchmark": ("polyphar.stages.benchmark", "per-machine calibration"),
