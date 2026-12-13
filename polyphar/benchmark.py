@@ -2,7 +2,7 @@
 
 benchmark times one small fixture workload per stage on ONE process and stores
 seconds-per-unit in <POLYPHAR_HOME>/calibration.json, in the same unit basis the stages'
-units() use (fix: input bytes; similarity: pairs; dock: ligands; uniprot / structures:
+units() use (fix: input bytes; dock: ligands; uniprot / structures:
 requests). `pockets` is never run here: DoGSite3 / DoGSiteScorer is host-only, so
 bin/polyphar-dogsite-worker --benchmark calibrates it.
 
@@ -75,18 +75,12 @@ PRIORS = {
     "ligands_kept": 1960,    # what the dockability filter keeps (what `dock` docks)
 }
 PRIORS_SOURCE = "2023 HCC net2 run"
-# kept (selected) pockets per submitted model, by pocket tool. dogsite2: the PRIORS value
-# (drugScore >= 0.5, 2023 net2). dogsite3: volume >= 300 A^3 on DoGSite3 1.3.0 output for 50
-# random 2023 net2 models (40 pdbfixer chains + 10 AlphaFold models), 2026-11-02: 11 of 523
-# pockets in 50 models.
-KEPT_POCKETS_PRIOR = {"dogsite2": PRIORS["kept_pockets_per_model"], "dogsite3": 11 / 50}
+# kept (selected) pockets per submitted model: the PRIORS value (drugScore >= 0.5,
+# 2023 net2).
+KEPT_POCKETS_PRIOR = {"dogsite2": PRIORS["kept_pockets_per_model"]}
 
-BENCH_STAGES = ("uniprot", "structures", "fix", "pockets", "similarity", "dock")
-# share of selected pockets that survive the panel filters, for the pre-run estimate
-# only (measured on net1: 1,367 of 11,599). Pairs scale as n^2, so a stale value
-# makes the similarity ETA wrong quadratically. The real count comes from `select`.
-ELIGIBLE_FRACTION = 0.118
-HOST_CALIBRATED = ("host-calibrated: DoGSite3 / DoGSiteScorer runs on the host only; calibrate "
+BENCH_STAGES = ("uniprot", "structures", "fix", "pockets", "dock")
+HOST_CALIBRATED = ("host-calibrated: DoGSiteScorer runs on the host only; calibrate "
                    "with bin/polyphar-dogsite-worker --benchmark --tool <tool> "
                    "(bin/polyphar-docker does it)")
 
@@ -118,26 +112,6 @@ def _bench_fix(tmp: Path):
         total_b += src.stat().st_size
     return total_s / total_b, {"basis": "bytes", "bench_seconds": round(total_s, 2),
                                "bench_bytes": int(total_b)}
-
-
-def _bench_similarity(tmp: Path):
-    from polyphar.stages import similarity
-
-    try:
-        pm = similarity._pm_bin_dir(None)
-    except FileNotFoundError as exc:
-        raise Skip(str(exc)) from None
-    pockets = []
-    for p in sorted((BENCH_DIR / "sample_pockets").glob("*.pdb")):
-        shutil.copyfile(p, tmp / p.name)
-        pockets.append(tmp / p.name)
-    n = len(pockets)
-    pairs = n * (n - 1) // 2
-    t0 = time.monotonic()
-    similarity.run_pocketmatch(pockets, pm, tmp / "pm")
-    seconds = time.monotonic() - t0
-    return seconds / pairs, {"basis": "pairs", "bench_seconds": round(seconds, 2),
-                             "bench_pairs": pairs}
 
 
 # Uni-Dock seconds per ligand, by GPU device class. Measured 0.176 s/ligand on an L4 and
@@ -299,7 +273,7 @@ def _bench_structures(tmp: Path):
 
 
 WORKLOADS = {"uniprot": _bench_uniprot, "structures": _bench_structures, "fix": _bench_fix,
-             "similarity": _bench_similarity, "dock": _bench_dock}
+             "dock": _bench_dock}
 
 
 def run_benchmark(stages, calib, log=print) -> dict:
@@ -345,17 +319,14 @@ def run_benchmark(stages, calib, log=print) -> dict:
 
 # --- run state: observed values for the projection ---------------------------------------
 
-# `similarity` runs AFTER `select`: it no longer feeds target selection (which is now
-# panel filters alone) and is only needed for the post hoc similarity test, so it runs on
-# the panel's eligible pockets. On net1 that is ~179k pairs against 67.2M, three orders
-# of magnitude cheaper. The stage directory numbers are left as they are — renaming them
-# would invalidate every existing run folder for no gain.
+# The stage directory numbers are left as they are -- renaming them would invalidate
+# every existing run folder for no gain, so 05_ is simply absent.
 ORDER = ("ids", "uniprot", "structures", "fix", "pockets", "annotate", "select",
-         "similarity", "ligands", "dock")
+         "ligands", "dock")
 STAGE_DIRS = {"ids": "00_ids", "uniprot": "01_uniprot", "structures": "02_structures",
               "fix": "03_pdbfixer", "pockets": "04_pockets",
               "annotate": "04_pockets/annotation", "select": "06_targets",
-              "similarity": "05_similarity", "ligands": "07_docking/library",
+              "ligands": "07_docking/library",
               "dock": "07_docking"}
 
 
@@ -491,12 +462,6 @@ def projected_units(stage: str, s: dict) -> WorkUnits | None:
         return WorkUnits(len(sizes), "bytes", sizes)
     if stage == "annotate":
         return WorkUnits(round((n_pdb + n_af) * s["kept_pockets_per_model"]), "pockets")
-    if stage == "similarity":
-        # pairs among the PANEL's eligible pockets, not every selected pocket: the stage
-        # now runs after `select`. On net1 that is ~179k pairs rather than 67.2M.
-        pockets = round((n_pdb + n_af) * s["kept_pockets_per_model"]
-                        * s.get("eligible_fraction", ELIGIBLE_FRACTION))
-        return WorkUnits(pockets * (pockets - 1) // 2, "pairs")
     if stage == "ligands":
         # the source library's records; s["ligands"] is the record count of the library in
         # <run>/inputs when it is there, else the prior (the kept count, close enough for
@@ -515,8 +480,7 @@ def projected_units(stage: str, s: dict) -> WorkUnits | None:
 
 def _stage_args(stage: str, layout, nprocs: int, extra: list[str] | None = None):
     """Default arguments of `stage` (plus `extra`). --dry-run is set so units() never records
-    anything (e.g. similarity's name guard would otherwise write failed.tsv): estimate is
-    read-only."""
+    anything: estimate is read-only."""
     from polyphar.cli import build_parser
 
     return build_parser().parse_args([stage, "--run-dir", str(layout.run_dir),

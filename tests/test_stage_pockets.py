@@ -153,7 +153,7 @@ def test_af_rows_named_without_prefix(tmp_path):
     assert af.out == "04_pockets/P25815/AF-P25815-F1"         # no "P25815_" prefix
     pdb = by_id["P25815_2mjw_B"]
     assert pdb.model == "03_pdbfixer/P25815/2mjw_B.pdb"
-    assert pdb.out == "04_pockets/P25815/2mjw_B"   # dogsite2 shares the dogsite3 base name
+    assert pdb.out == "04_pockets/P25815/2mjw_B"
 
     # parsed: Protein is the AF model id, the filename the actual stem
     layout2 = _net2_run(tmp_path / "net2")
@@ -501,35 +501,6 @@ def test_real_dogsite_on_fixture(tmp_path):
     df = pockets.parse_pockets(layout.pockets, layout.protein_info, tool)
     assert len(df) > 0
     assert all((layout.pockets / "P25815" / f).is_file() for f in df["Pocket Filename"])
-    if tool == "dogsite3":
-        assert df["Pocket Filename"].iloc[0] == "2mjw_B_P_1_res.pdb"
-        assert "volume" in df.columns and "drugScore" not in df.columns
-        assert (layout.pockets / "P25815" / "2mjw_B_P_1_res.pdb").read_text().startswith(
-            "HEADER File contains complete residues of binding site atoms")
-
-
-@pytest.mark.dogsite
-def test_real_dogsite3_segment_filter(tmp_path):
-    """A real DoGSite3 run through the worker and the stage: the fusion segment filter maps
-    every real residue file back to the extracted chain by coordinates."""
-    if _real_tool() != "dogsite3":
-        pytest.skip("needs the DoGSite3 binary")
-    chain = REPO / "polyphar" / "data" / "bench" / "5nmm_A.pdb"
-    layout = RunLayout(tmp_path)
-    _put(layout.structures / "P53350" / "5nmm_A.pdb", chain.read_text())
-    _put(layout.pdbfixer / "P53350" / "5nmm_A.pdb", chain.read_text())
-    _write_info(layout, [_row("P53350", "PLK1_HUMAN", "5nmm", "A", False, "-999:9999",
-                              "P99999")])
-    pockets.enqueue(layout, "dogsite3")
-    r = _run_worker(tmp_path, os.environ["DOGSITE_BIN"], "--tool", "dogsite3")
-    assert r.returncode == 0, r.stderr
-    counts = pockets.run(layout, SimpleNamespace(nprocs=1, worker_timeout=600,
-                                                 pocket_tool="dogsite3", min_volume=300.0),
-                         Prog())
-    assert counts["pockets"] > 0 and counts["outside_segment"] == 0
-    assert counts["segment_unverified"] == 0      # every pocket mapped by coordinates
-    df = pd.read_csv(layout.drugscore_csv, index_col=0)
-    assert (df["Selected"] == (df["volume"] >= 300)).all() and set(df["Tool"]) == {"dogsite3"}
 
 
 @pytest.mark.dogsite
@@ -581,61 +552,15 @@ def test_fusion_bounds_recovered_from_seqres_drop_the_partner_pocket(tmp_path):
     assert counts["outside_segment"] == 2 and counts["segment_unverified"] == 0
 
 
-# --- DoGSite3 (the sensitivity analysis) -----------------------------------------------
+# --- the pocket tool, selection rule and run-folder consistency ------------------------
 
-FAKE3 = FIX / "fake_dogsite3_data"
-DS3 = SimpleNamespace(nprocs=1, worker_timeout=600, pocket_tool="dogsite3", min_volume=300.0,
-                      drugscore_cutoff=0.5)
-DS2 = SimpleNamespace(nprocs=1, worker_timeout=600, pocket_tool="dogsite2", min_volume=300.0,
+DS2 = SimpleNamespace(nprocs=1, worker_timeout=600, pocket_tool="dogsite2",
                       drugscore_cutoff=0.5)
 
 
-def _finish3(layout, job_id, out, label="O60218_4gqg_A", sha="abc", version="1.3.0"):
-    """What the host worker leaves behind for one successful DoGSite3 job: a real DoGSite3
-    output set renamed to `out`."""
-    src = FAKE3 / label
-    for f in sorted(os.listdir(src)):
-        if f.startswith(label + "_"):
-            _put(layout.run_dir / f"{out}{f[len(label):]}", (src / f).read_text())
-    _put(layout.pockets / "queue" / f"{job_id}.done",
-         json.dumps({"exit": 0, "seconds": 1.0, "dogsite_sha256": sha, "tool": "dogsite3",
-                     "tool_version": version}))
-
-
-def test_default_tool_is_dogsite2_and_dogsite3_uses_the_calibrated_volume(monkeypatch):
-    """DoGSiteScorer 2 is the primary tool; DoGSite3 (sensitivity analysis) keeps pockets
-    with volume >= 120 A^3 (scripts/calibrate_dogsite3_volume.py)."""
-    from polyphar import cli
-    monkeypatch.delenv("POLYPHAR_POCKET_TOOL", raising=False)
-    args = cli.build_parser().parse_args(["pockets"])
-    assert (args.pocket_tool, args.min_volume, args.drugscore_cutoff) == ("dogsite2", 120.0, 0.5)
-    args = cli.build_parser().parse_args(["run", "--pocket-tool", "dogsite3",
-                                          "--min-volume", "250"])
-    assert (args.pocket_tool, args.min_volume) == ("dogsite3", 250.0)
-    monkeypatch.setenv("POLYPHAR_POCKET_TOOL", "dogsite3")
-    assert cli.build_parser().parse_args(["pockets"]).pocket_tool == "dogsite3"
-    with pytest.raises(SystemExit):
-        cli.build_parser().parse_args(["pockets", "--pocket-tool", "fpocket"])
-
-
-def test_dogsite3_names_and_job_files(tmp_path):
-    layout = _model_run(tmp_path)
-    models = {m.job_id: m for m in pockets.select_models(layout, "dogsite3")[0]}
-    assert set(models) == {"P25815_2mjw_B", "AF-P25815-F1"}      # job ids as before
-    assert models["P25815_2mjw_B"].out == "04_pockets/P25815/2mjw_B"   # no UniProt prefix
-    assert models["AF-P25815-F1"].out == "04_pockets/P25815/AF-P25815-F1"
-    pockets.enqueue(layout, "dogsite3")
-    job = json.loads((layout.pockets / "queue" / "P25815_2mjw_B.job").read_text())
-    assert job == {"model": "03_pdbfixer/P25815/2mjw_B.pdb", "out": "04_pockets/P25815/2mjw_B",
-                   "size": (layout.pdbfixer / "P25815" / "2mjw_B.pdb").stat().st_size,
-                   "tool": "dogsite3"}
-    assert pockets.pocket_filename("dogsite3", "2mjw_B", "P_1_2") == "2mjw_B_P_1_2_res.pdb"
-    assert pockets.pocket_filename("dogsite2", "2mjw_B", "P_1_2") == "2mjw_B_res_P_1_2.pdb"
-
-
-def test_dogsite3_chain_shared_by_accessions_keeps_the_accession(tmp_path):
-    """A chimeric chain extracted for two accessions would give the same short name in both
-    folders (PocketMatch keeps only base names): those keep the <UniProt>_ prefix."""
+def test_a_chain_shared_by_two_accessions_keeps_the_accession_prefix(tmp_path):
+    """A chimeric chain extracted for two accessions would give the same base name in both
+    folders, so those keep the <UniProt>_ prefix and stay distinct."""
     layout = RunLayout(tmp_path)
     rows = [_row("P11111", "A_HUMAN", "9xyz", "A", False, "1:5", "P22222"),
             _row("P22222", "B_HUMAN", "9xyz", "A", False, "6:10", "P11111"),
@@ -643,73 +568,10 @@ def test_dogsite3_chain_shared_by_accessions_keeps_the_accession(tmp_path):
     for acc, stem in (("P11111", "9xyz_A"), ("P22222", "9xyz_A"), ("P22222", "1abc_B")):
         _put(layout.pdbfixer / acc / f"{stem}.pdb")
     _write_info(layout, rows)
-    outs = sorted(m.out for m in pockets.select_models(layout, "dogsite3")[0])
+    outs = sorted(m.out for m in pockets.select_models(layout, "dogsite2")[0])
     assert outs == ["04_pockets/P11111/P11111_9xyz_A", "04_pockets/P22222/1abc_B",
                     "04_pockets/P22222/P22222_9xyz_A"]
-    assert len({m.job_id for m in pockets.select_models(layout, "dogsite3")[0]}) == 3
-
-
-def test_dogsite3_longest_realistic_names_fit_pocketmatch():
-    from polyphar.stages.similarity import PM_NAME_LIMIT
-    # 10-character accession, 2-letter chain, pocket 12 subpocket 1
-    assert len(pockets.pocket_filename("dogsite3", "7a8b_AB", "P_12_1")) <= PM_NAME_LIMIT
-    assert len(pockets.pocket_filename("dogsite3", "AF-A0A0B4J2F0-F1", "P_12_1")) <= PM_NAME_LIMIT
-    # the long form is only used for chains shared by accessions (rare); it is 33 here and
-    # the similarity name guard would report it
-    assert len(pockets.pocket_filename("dogsite3", "A0A0B4J2F0_7a8b_AB", "P_12_1")) == 33
-
-
-def test_both_tools_share_the_base_name_and_fit_a_long_chain_id(tmp_path):
-    """Decided 2026-11-02: one base name for both tools, `<pdb>_<chain>`. 2023's dogsite2
-    name `<UniProt>_<pdb>_<chain>.pdb_res_<pocket>.pdb` is 33 characters for PLK1's 9r1w
-    chain AAA (a current PDB entry's multi-character author chain ID), which PocketMatch
-    would truncate and merge with another pocket."""
-    from polyphar.stages.similarity import PM_NAME_LIMIT
-    layout = RunLayout(tmp_path)
-    _write_info(layout, [_row("P53350", "PLK1_HUMAN", "9r1w", "AAA", False)])
-    for tool in ("dogsite2", "dogsite3"):
-        assert pockets.out_names(pd.read_csv(layout.protein_info), tool) == ["9r1w_AAA"]
-        name = pockets.pocket_filename(tool, "9r1w_AAA", "P_1_1")
-        assert len(name) <= PM_NAME_LIMIT, (tool, name)
-        assert pockets._model_of(tool, name) == "9r1w_AAA"     # round-trips
-    assert len("P53350_9r1w_AAA.pdb_res_P_1_1.pdb") == 33      # what 2023 would have written
-
-
-def test_dogsite3_run_writes_tool_selected_and_rule(tmp_path, monkeypatch):
-    monkeypatch.setattr(pockets, "POLL_S", 0.05)
-    layout = _model_run(tmp_path)
-    models = {m.job_id: m for m in pockets.select_models(layout, "dogsite3")[0]}
-
-    def worker():
-        q = layout.pockets / "queue"
-        while not (q / "AF-P25815-F1.job").exists():
-            time.sleep(0.02)
-        _finish3(layout, "P25815_2mjw_B", models["P25815_2mjw_B"].out, "O60218_4gqg_A")
-        _finish3(layout, "AF-P25815-F1", models["AF-P25815-F1"].out, "O60218_4ga8_A")
-    t = threading.Thread(target=worker)
-    t.start()
-    try:
-        counts = pockets.run(layout, DS3, Prog())
-    finally:
-        t.join()
-    df = pd.read_csv(layout.drugscore_csv, index_col=0)
-    assert list(df.columns[:5]) == ["UniProt ID", "Gene Name", "Protein", "Pocket", "lig_cov"]
-    assert list(df.columns[-3:]) == ["Pocket Filename", "Tool", "Selected"]
-    assert "drugScore" not in df.columns and "volume" in df.columns
-    assert set(df["Tool"]) == {"dogsite3"}
-    assert (df["Selected"] == (df["volume"] >= 300)).all()
-    sel = df[df["Selected"]]
-    assert sorted(sel["Pocket Filename"]) == ["2mjw_B_P_1_1_res.pdb", "2mjw_B_P_1_res.pdb",
-                                              "AF-P25815-F1_P_1_res.pdb"]
-    on_disk = {p.name for p in (layout.pockets / "P25815").glob("*_res.pdb")}
-    assert set(df["Pocket Filename"]) == on_disk
-    assert counts["pockets"] == 13 and counts["selected"] == 3
-    man = json.loads((layout.pockets / "manifest.json").read_text())
-    assert man["versions"]["pocket_tool"] == "dogsite3"
-    assert man["versions"]["dogsite_version"] == "1.3.0"
-    assert man["selection_rule"] == {"tool": "dogsite3", "column": "volume", "min": 300.0,
-                                     "text": "volume >= 300 A^3"}
-    assert man["args"]["pocket_tool"] == "dogsite3" and man["args"]["min_volume"] == 300.0
+    assert len({m.job_id for m in pockets.select_models(layout, "dogsite2")[0]}) == 3
 
 
 def test_dogsite2_run_marks_selected_by_drugscore(tmp_path, monkeypatch):
@@ -726,85 +588,34 @@ def test_dogsite2_run_marks_selected_by_drugscore(tmp_path, monkeypatch):
     assert man["selection_rule"]["text"] == "drugScore >= 0.5"
 
 
-def test_refuses_to_mix_tools_in_one_run_folder(tmp_path, monkeypatch):
+def test_refuses_a_run_folder_written_by_another_tool(tmp_path, monkeypatch):
+    """One pocket tool per run folder: a folder whose TOOL marker names a different tool
+    (a DoGSite3 folder from before that path was removed) is refused before anything is
+    queued, rather than mixing two tools' pockets in one DrugScore.csv."""
     monkeypatch.setattr(pockets, "POLL_S", 0.05)
     layout = _model_run(tmp_path)
-    # legacy outputs: a DoGSiteScorer 2 .done without a tool field
-    m = {x.job_id: x for x in pockets.select_models(layout, "dogsite2")[0]}
-    _finish(layout, "P25815_2mjw_B", m["P25815_2mjw_B"].out)
-    with pytest.raises(RuntimeError, match=r"dogsite2.*--pocket-tool dogsite2"):
-        pockets.units(layout, DS3)
-    with pytest.raises(RuntimeError, match="dogsite2"):
-        pockets.run(layout, DS3, Prog())
-    assert not list((layout.pockets / "queue").glob("*.job"))   # nothing queued
-    # the recorded tool also comes from the TOOL marker once a run started
-    layout2 = _model_run(tmp_path / "b")
-    layout2.pockets.mkdir(parents=True)
-    (layout2.pockets / "TOOL").write_text("dogsite3\n")
-    assert pockets.recorded_tool(layout2) == "dogsite3"
+    layout.pockets.mkdir(parents=True, exist_ok=True)
+    (layout.pockets / "TOOL").write_text("dogsite3\n")
+    assert pockets.recorded_tool(layout) == "dogsite3"
     with pytest.raises(RuntimeError, match="dogsite3"):
-        pockets.units(layout2, DS2)
-    assert pockets.units(layout2, DS3).count == 2
+        pockets.units(layout, DS2)
+    assert not list((layout.pockets / "queue").glob("*.job"))   # nothing queued
 
 
 def test_selection_change_reruns_the_stage(tmp_path, monkeypatch):
+    """Tightening --drugscore-cutoff re-runs selection on the pockets already detected."""
     monkeypatch.setattr(pockets, "POLL_S", 0.05)
-    layout = _model_run(tmp_path)
-    for m in pockets.select_models(layout, "dogsite3")[0]:
-        _finish3(layout, m.job_id, m.out)
-    pockets.run(layout, DS3, Prog())
-    assert pockets.needs_rerun(layout, DS3) is None
-    stricter = SimpleNamespace(**{**vars(DS3), "min_volume": 400.0})
-    assert "volume >= 300" in pockets.needs_rerun(layout, stricter)
+    layout = _net2_run(tmp_path)
+    for m in pockets.select_models(layout, "dogsite2")[0]:
+        _put(layout.pockets / "queue" / f"{m.job_id}.done",
+             json.dumps({"exit": 0, "dogsite_sha256": "x"}))
+    pockets.run(layout, DS2, Prog())
+    assert pockets.needs_rerun(layout, DS2) is None
+    stricter = SimpleNamespace(**{**vars(DS2), "drugscore_cutoff": 0.8})
+    assert "drugScore >= 0.5" in pockets.needs_rerun(layout, stricter)
     pockets.run(layout, stricter, Prog())
     df = pd.read_csv(layout.drugscore_csv, index_col=0)
-    assert (df["Selected"] == (df["volume"] >= 400)).all() and df["Selected"].sum() == 2
-
-
-def test_fusion_filter_works_on_real_dogsite3_residue_files(tmp_path):
-    """The segment filter maps DoGSite3 residue files back to author numbers by coordinates:
-    a real DoGSite3 pocket of 4gqg_A is inside a segment covering the whole chain, and
-    outside a segment that excludes every residue."""
-    src = FAKE3 / "O60218_4gqg_A"
-    for segments, n_out in (("-999:9999", 0), ("9000:9999", 8)):
-        layout = RunLayout(tmp_path / segments.replace(":", "_"))
-        # the "extracted chain" is made of the residue files' atoms (same coordinates)
-        atoms = "".join(l for f in sorted(src.glob("*_res.pdb"))
-                        for l in f.read_text().splitlines(True) if l.startswith("ATOM"))
-        _put(layout.structures / "O60218" / "4gqg_A.pdb", atoms)
-        _put(layout.pdbfixer / "O60218" / "4gqg_A.pdb")
-        _write_info(layout, [_row("O60218", "AK1BA_HUMAN", "4gqg", "A", False, segments,
-                                  "P99999")])
-        m = pockets.select_models(layout, "dogsite3")[0][0]
-        assert m.out == "04_pockets/O60218/4gqg_A"
-        _finish3(layout, m.job_id, m.out, "O60218_4gqg_A")
-        counts = pockets.run(layout, DS3, Prog())
-        assert counts["outside_segment"] == n_out and counts["segment_unverified"] == 0
-
-
-def test_stage_fails_on_selected_names_pocketmatch_cannot_keep(tmp_path, monkeypatch):
-    """The similarity name guard also runs at the end of pockets, on the selected pockets:
-    a chimeric chain of a 10-character accession can give a 33-character name."""
-    monkeypatch.setattr(pockets, "POLL_S", 0.05)
-    layout = RunLayout(tmp_path)
-    rows = [_row("A0A0B4J2F0", "X_HUMAN", "7a8b", "AB", False, "1:999", "P22222"),
-            _row("P22222", "Y_HUMAN", "7a8b", "AB", False, "1:999", "A0A0B4J2F0")]
-    for acc in ("A0A0B4J2F0", "P22222"):
-        _put(layout.pdbfixer / acc / "7a8b_AB.pdb")
-        _put(layout.structures / acc / "7a8b_AB.pdb")
-    _write_info(layout, rows)
-    for m in pockets.select_models(layout, "dogsite3")[0]:
-        _put(layout.run_dir / f"{m.out}_desc.txt", "name\tvolume\nP_12_1\t400\nP_13_1\t100\n")
-        for p in ("P_12_1", "P_13_1"):
-            _put(layout.run_dir / f"{m.out}_{p}_res.pdb", "HEADER pocket\n")
-        _put(layout.pockets / "queue" / f"{m.job_id}.done",
-             json.dumps({"exit": 0, "tool": "dogsite3", "dogsite_sha256": "x"}))
-    with pytest.raises(ValueError, match=r"longer than 32.*A0A0B4J2F0_7a8b_AB_P_12_1_res\.pdb"):
-        pockets.run(layout, DS3, Prog())
-    failed = (layout.pockets / "failed.tsv").read_text()
-    assert "A0A0B4J2F0/A0A0B4J2F0_7a8b_AB_P_12_1_res.pdb\tpockets\tpocket name longer" in failed
-    assert "P_13_1" not in failed                    # not selected: never reaches PocketMatch
-    assert not (layout.pockets / "manifest.json").exists()
+    assert (df["Selected"] == (df["drugScore"] >= 0.8)).all()
 
 
 # --- pockets whose lining was never modelled -------------------------------------------

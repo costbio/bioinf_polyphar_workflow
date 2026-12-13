@@ -57,8 +57,6 @@ def test_estimate_trivial_stages_and_zero_count(tmp_path):
 @pytest.mark.parametrize("stage,nprocs,tpj,expected", [
     ("fix", 8, 1, 8),
     ("pockets", 8, 1, 8),
-    ("similarity", 8, 1, 4),
-    ("similarity", 1, 1, 1),        # at least one slot
     ("dock", 16, 4, 4),
     ("dock", 2, 4, 1),              # never below one slot
     ("uniprot", 32, 1, 8),

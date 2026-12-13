@@ -21,18 +21,16 @@ def _calib(tmp_path, **entries):
 
 # --- benchmark -----------------------------------------------------------------------
 
-@pytest.mark.pocketmatch
 def test_benchmark_writes_calibration(tmp_path, monkeypatch):
-    """Real fix + similarity workloads. pockets is reported as
-    host-calibrated and an existing entry is left exactly as it was."""
+    """A real fix workload. pockets is reported as host-calibrated and an existing
+    entry is left exactly as it was."""
     calib = _calib(tmp_path, pockets=3.2e-4)
     before = json.dumps(calib.data["pockets"], sort_keys=True)
     log = []
-    res = benchmark.run_benchmark(["fix", "similarity", "pockets"], calib, log=log.append)
-    assert res["fix"]["status"] == "calibrated" and res["similarity"]["status"] == "calibrated"
+    res = benchmark.run_benchmark(["fix", "pockets"], calib, log=log.append)
+    assert res["fix"]["status"] == "calibrated"
     saved = Calibration.load(tmp_path / "home")
-    assert saved.cost("fix") > 0 and saved.cost("similarity") > 0
-    assert saved.data["similarity"]["bench_pairs"] == 120
+    assert saved.cost("fix") > 0
     assert res["pockets"]["status"] == "host-calibrated"
     assert "host-calibrated" in " ".join(log)
     assert json.dumps(saved.data["pockets"], sort_keys=True) == before
@@ -50,22 +48,14 @@ def test_benchmark_replaces_entries_skips_and_records_dock_mix(tmp_path, monkeyp
     calib.update("fix", 11.0)   # a mean of two observations: the benchmark replaces it
     monkeypatch.setitem(benchmark.WORKLOADS, "fix", lambda tmp: (2e-5, {"basis": "bytes"}))
 
-    def no_pm(tmp):
-        raise benchmark.Skip("PocketMatch binaries not configured")
-
-    monkeypatch.setitem(benchmark.WORKLOADS, "similarity", no_pm)
-
     def boom(tmp):
         raise RuntimeError("smina exploded")
 
     monkeypatch.setitem(benchmark.WORKLOADS, "dock", boom)
-    res = benchmark.run_benchmark(["fix", "similarity", "dock"], calib, log=lambda m: None)
+    res = benchmark.run_benchmark(["fix", "dock"], calib, log=lambda m: None)
     saved = Calibration.load(tmp_path / "home")
     assert saved.cost("fix") == pytest.approx(2e-5)
     assert saved.data["fix"]["n_observations"] == 1
-    assert res["similarity"] == {"status": "skipped",
-                                 "reason": "PocketMatch binaries not configured"}
-    assert saved.cost("similarity") is None
     assert res["dock"]["status"] == "failed" and "smina exploded" in res["dock"]["reason"]
 
 
@@ -114,11 +104,11 @@ def _run_with_uniprot_done(tmp_path):
 def test_estimate_table_marks_projection(tmp_path, monkeypatch):
     monkeypatch.setenv("POLYPHAR_HOME", str(tmp_path / "home"))
     layout, n = _run_with_uniprot_done(tmp_path)
-    calib = _calib(tmp_path, structures=1.5, fix=2e-5, similarity=0.002, dock=70.0)
+    calib = _calib(tmp_path, structures=1.5, fix=2e-5, dock=70.0)
     rows, observed = benchmark.estimate_rows(layout, 4, calib)
     by = {r["stage"]: r for r in rows}
     assert [r["stage"] for r in rows] == ["structures", "fix", "pockets", "annotate",
-                                          "select", "similarity", "ligands", "dock"]
+                                          "select", "ligands", "dock"]
     assert by["structures"]["kind"] == "exact" and by["structures"]["seconds"] > 0
     assert by["dock"]["kind"] == "projected" and by["fix"]["kind"] == "projected"
     assert by["select"]["kind"] == "trivial"
@@ -219,27 +209,6 @@ def _write_pockets(layout, names):
                  ).to_csv(layout.targets / "eligible_pockets.csv", index=False)
 
 
-def test_estimate_is_read_only_even_when_the_name_guard_trips(tmp_path, monkeypatch):
-    """similarity.units would record the guard's findings (failed.tsv, unlink manifest)
-    unless dry-run; estimate must not touch the run folder."""
-    monkeypatch.setenv("POLYPHAR_HOME", str(tmp_path / "home"))
-    layout, _ = _run_with_uniprot_done(tmp_path)
-    layout.structures.mkdir(parents=True, exist_ok=True)
-    # annotate and select are done too, so `similarity` is the NEXT stage and estimate
-    # asks it for exact units — which is what makes it reach the name guard at all.
-    for stage in ("structures", "fix", "pockets", "annotate", "select"):
-        write_manifest(layout.run_dir / benchmark.STAGE_DIRS[stage], stage, {}, [], {}, {}, {})
-    _write_pockets(layout, ["P12345_" + "x" * 40 + ".pdb"])   # > 32 characters
-    before = _snapshot(layout.run_dir)
-    rows, _ = benchmark.estimate_rows(layout, 4, _calib(tmp_path, similarity=0.002))
-    sim_row = next(r for r in rows if r["stage"] == "similarity")
-    assert sim_row["kind"] == "projected"
-    assert "exact units unavailable" in sim_row["note"]   # the guard raised ...
-    assert _snapshot(layout.run_dir) == before            # ... and recorded nothing
-    assert benchmark._stage_args("similarity", layout, 4).dry_run is True
-    assert not (layout.similarity / "failed.tsv").exists()
-
-
 def test_run_state_observes_structures_fix_and_pockets(tmp_path):
     layout, _ = _run_with_uniprot_done(tmp_path)   # 4 accessions
     layout.structures.mkdir()
@@ -328,16 +297,14 @@ def test_uniprot_bench_records_retries_and_excludes_failed_attempts(tmp_path, mo
     assert spc < 0.1   # 0.4 s of the failed attempt is not in the cost
 
 
-def test_run_state_counts_selected_pockets_and_uses_the_tools_prior(tmp_path):
+def test_run_state_counts_selected_pockets_and_uses_the_prior(tmp_path):
     layout, _ = _run_with_uniprot_done(tmp_path)
-    state, _ = benchmark.run_state(layout, ["ids", "uniprot"], tool="dogsite3")
-    assert state["kept_pockets_per_model"] == benchmark.KEPT_POCKETS_PRIOR["dogsite3"]
     state, _ = benchmark.run_state(layout, ["ids", "uniprot"], tool="dogsite2")
     assert state["kept_pockets_per_model"] == benchmark.PRIORS["kept_pockets_per_model"]
     write_manifest(layout.pockets, "pockets", {}, [], {}, {"models": 4}, {})
     (layout.pockets / "DrugScore.csv").write_text(
-        "idx,volume,Tool,Selected\n0,400,dogsite3,True\n1,350,dogsite3,True\n"
-        "2,100,dogsite3,False\n")
+        "idx,drugScore,Tool,Selected\n0,0.9,dogsite2,True\n1,0.8,dogsite2,True\n"
+        "2,0.1,dogsite2,False\n")
     state, observed = benchmark.run_state(layout, ["ids", "uniprot", "pockets"],
-                                          tool="dogsite3")
+                                          tool="dogsite2")
     assert state["kept_pockets_per_model"] == 2 / 4 and "kept_pockets_per_model" in observed

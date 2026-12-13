@@ -1,17 +1,12 @@
-"""Stage 04: pocket detection with DoGSiteScorer 2 (default) or DoGSite3, run on the HOST
-through a file queue.
+"""Stage 04: pocket detection with DoGSiteScorer 2, run on the HOST through a file queue.
 
-Both tools are licensed for the host, so they never run in the container. This stage
+The tool is licensed for the host, so it never runs in the container. This stage
 (container side) writes one job file per model into 04_pockets/queue/ and waits while
 bin/polyphar-dogsite-worker (host side) consumes them.
 
-Tool (--pocket-tool, default $POLYPHAR_POCKET_TOOL or dogsite2): one tool per run folder.
-It is recorded in 04_pockets/TOOL when a run starts, in every job file, .done and the
-manifest; a run asking for the other tool than the run folder's existing pocket outputs
-(TOOL, manifest, or queue records; records without a tool are DoGSiteScorer 2, the only
-tool before) fails before anything is queued. Pocket selection (the `Selected` column):
-  dogsite3   volume >= --min-volume (default 120 A^3, calibrated; DoGSite3 has no drugScore)
-  dogsite2   drugScore >= --drugscore-cutoff (default 0.5; the 2023 rule)
+The tool is recorded in 04_pockets/TOOL when a run starts, and in every job file, .done
+and manifest, so a run folder written by a different tool fails before anything is queued.
+Pocket selection (the `Selected` column): drugScore >= --drugscore-cutoff (default 0.5).
 
 Inputs (from 02_structures/Protein_info.csv, never globbed):
   AlphaFold == False  model = 03_pdbfixer/<UniProt>/<file name of File>
@@ -19,15 +14,12 @@ Inputs (from 02_structures/Protein_info.csv, never globbed):
   AlphaFold == True   model = File itself (02_structures/<UniProt>/AF-<acc>-F1.pdb)
 Outputs, `-o <out>` (the same base name for both tools):
   <out> = 04_pockets/<UniProt>/<pdb>_<chain>   (PDB chain; <UniProt>_<pdb>_<chain> when the
-          same <pdb>_<chain> is a model of several accessions, a chimeric chain: PocketMatch
-          keeps only base names, so they must stay unique)
+          same <pdb>_<chain> is a model of several accessions, a chimeric chain, so that
+          base names stay unique)
           04_pockets/<UniProt>/AF-<acc>-F1     (AlphaFold model)
-  dogsite3  -> <out>_desc.txt, <out>_P_<n>[_<m>]_res.pdb
-  dogsite2  -> <out>_desc.txt, <out>_res_P_<n>[_<m>].pdb
-  2023 wrote the dogsite2 base name as <UniProt>_<pdb>_<chain>.pdb, which with a current
-  PDB entry's multi-character chain ID (e.g. P53350 9r1w chain AAA) exceeds PocketMatch's
-  32-character limit; the prefix and the .pdb infix were dropped for that reason (decided
-  2026-11-02), so dogsite2 pocket file names differ from 2023.
+  -> <out>_desc.txt, <out>_res_P_<n>[_<m>].pdb
+  2023 wrote the base name as <UniProt>_<pdb>_<chain>.pdb; the prefix and the .pdb infix
+  were dropped (2026-11-02), so pocket file names differ from 2023.
   04_pockets/DrugScore.csv   UniProt ID, Gene Name, Protein, Pocket, the tool's descriptor
                              columns, Pocket Filename (the file on disk), Tool, Selected;
                              minus pockets outside the target's SIFTS segment on a fusion
@@ -72,14 +64,12 @@ NO_WORKER_REPEAT_S = 3600.0
 REASON_NO_FIXED = "no pdbfixer output"
 NO_WORKER = ("No DoGSiteScorer worker is consuming the queue — "
              "start bin/polyphar-dogsite-worker on the host")
-TOOLS = ("dogsite3", "dogsite2")
+TOOLS = ("dogsite2",)
 DEFAULT_TOOL = "dogsite2"
 LEGACY_TOOL = "dogsite2"        # queue records / manifests without a tool field
 TOOL_ENV = "POLYPHAR_POCKET_TOOL"
 TOOL_FILE = "TOOL"
-DEFAULT_MIN_VOLUME = 120.0      # A^3, dogsite3 selection (scripts/calibrate_dogsite3_volume.py)
 DEFAULT_DRUGSCORE_CUTOFF = 0.5  # dogsite2 selection (2023)
-_DS3_POCKET = re.compile(r"^(.*)_(P_\d+(?:_\d+)*)_res\.pdb$")
 
 
 def default_tool() -> str:
@@ -98,10 +88,6 @@ def add_arguments(parser) -> None:
         "--pocket-tool", choices=TOOLS, default=default_tool(),
         help="pocket detection tool, one per run folder (default: $POLYPHAR_POCKET_TOOL or "
              f"{DEFAULT_TOOL}); the host worker must run the same tool")
-    parser.add_argument(
-        "--min-volume", type=float, default=DEFAULT_MIN_VOLUME, metavar="A3",
-        help="dogsite3: select pockets (and subpockets) with volume >= this many A^3 "
-             f"(default: {DEFAULT_MIN_VOLUME:g})")
     parser.add_argument(
         "--drugscore-cutoff", type=float, default=DEFAULT_DRUGSCORE_CUTOFF, metavar="S",
         help="dogsite2: select pockets with drugScore >= this "
@@ -173,17 +159,12 @@ def out_names(info, tool: str) -> list[str]:
 
 def pocket_filename(tool: str, out_name: str, pocket: str) -> str:
     """The residue file of `pocket` (P_1, P_1_2, ...) for the `-o` base name `out_name`."""
-    if tool == "dogsite2":
-        return f"{out_name}_res_{pocket}.pdb"
-    return f"{out_name}_{pocket}_res.pdb"
+    return f"{out_name}_res_{pocket}.pdb"
 
 
 def _model_of(tool: str, filename: str) -> str:
     """The `-o` base name a pocket file belongs to (inverse of pocket_filename)."""
-    if tool == "dogsite2":
-        return filename.split("_res_", 1)[0]
-    m = _DS3_POCKET.match(filename)
-    return m.group(1) if m else filename
+    return filename.split("_res_", 1)[0]
 
 
 def _models_from(info, run_dir: Path | None, tool: str) -> tuple[list[Model], list[str]]:
@@ -319,9 +300,6 @@ def calibration_tool(args) -> str:
 
 def selection_rule(args) -> dict:
     tool = _tool(args)
-    if tool == "dogsite3":
-        v = float(getattr(args, "min_volume", DEFAULT_MIN_VOLUME))
-        return {"tool": tool, "column": "volume", "min": v, "text": f"volume >= {v:g} A^3"}
     c = float(getattr(args, "drugscore_cutoff", DEFAULT_DRUGSCORE_CUTOFF))
     return {"tool": tool, "column": "drugScore", "min": c, "text": f"drugScore >= {c:g}"}
 
@@ -766,7 +744,6 @@ def run(layout, args, progress) -> dict:
         Path(tmp).unlink(missing_ok=True)
         raise
 
-    _guard_names(d, df)
 
     counts = {"models": len(models) + len(missing), "queued": len(jobs),
               "done": res["done"], "skipped_existing": len(models) - len(jobs),
@@ -779,30 +756,12 @@ def run(layout, args, progress) -> dict:
                                    "worker_dead_after": getattr(args, "worker_dead_after",
                                                                 None),
                                    "pocket_tool": tool,
-                                   "min_volume": getattr(args, "min_volume", None),
                                    "drugscore_cutoff": getattr(args, "drugscore_cutoff", None)},
                    inputs=[layout.protein_info],
                    versions={"pocket_tool": tool, "dogsite_sha256": sha,
                              "dogsite_version": version},
                    counts=counts, timing={}, extra={"selection_rule": rule})
     return counts
-
-
-def _guard_names(d: Path, df) -> None:
-    """similarity's PocketMatch name guard on the selected pockets (<= 32 characters, no
-    collisions, no whitespace / trailing '_'), so a bad name fails here, before similarity:
-    each finding goes to failed.tsv, then ValueError (no manifest; DrugScore.csv stays for
-    inspection). Only a chimeric chain of a 10-character accession can realistically exceed
-    32 characters with DoGSite3 names."""
-    from polyphar.stages.similarity import _name_problems
-
-    sel = df[df["Selected"].astype(bool)] if len(df) else df
-    paths = [d / a / f for a, f in zip(sel.get("UniProt ID", []), sel.get("Pocket Filename", []))]
-    rows, summary = _name_problems(paths)
-    if summary:
-        for item, reason in rows:
-            append_failure(d, item, STAGE, reason)
-        raise ValueError(f"selected pocket names PocketMatch cannot keep apart: {summary}")
 
 
 def pd_numeric(series):

@@ -161,7 +161,3 @@ def test_annotate_is_in_the_pipeline_order_before_select():
     assert STAGE_DIRS["annotate"] == "04_pockets/annotation"
 
 
-def test_similarity_runs_after_select():
-    """similarity no longer feeds selection; it runs on the panel's eligible pockets."""
-    from polyphar.benchmark import ORDER
-    assert ORDER.index("select") < ORDER.index("similarity")

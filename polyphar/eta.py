@@ -29,7 +29,6 @@ PARALLEL_EFFICIENCY = {
     "structures": lambda nprocs, tpj=1: min(nprocs, 8),    # network bound
     "fix": lambda nprocs, tpj=1: nprocs,
     "pockets": lambda nprocs, tpj=1: nprocs,
-    "similarity": lambda nprocs, tpj=1: max(1, nprocs / 2),  # block-pair overhead
     # CPU smina: one unit per nprocs//threads-per-job. This entry is ENGINE-BLIND and is
     # therefore NOT what the dock stage's own ETA uses: Uni-Dock runs ONE unit at a time
     # (it batches the whole library onto the one device), so `dock.slots()` -- the stage's

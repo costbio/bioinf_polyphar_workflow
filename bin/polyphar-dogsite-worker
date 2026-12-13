@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""Host-side pocket-detection worker for polyphar: DoGSiteScorer 2 (default) or DoGSite3.
+"""Host-side pocket-detection worker for polyphar: DoGSiteScorer 2.
 
 Both tools are licensed for the host, so they never run inside the polyphar container.
 `polyphar pockets` (in the container) writes job files into <run>/04_pockets/queue/;
 this script, run on the host, claims and runs them. It needs only Python >= 3.8 and its
 standard library (it does not import polyphar).
 
-Tool (--tool, default $POLYPHAR_POCKET_TOOL or dogsite2) and command line:
-  dogsite3   <bin> -p <model> -o <out> -s -d --writeSiteResiduesPDB -v 1
-             (<out>_desc.txt, <out>_P_<n>[_<m>]_res.pdb)
-  dogsite2   <bin> -p <model> -s -i -y -d -w 4 -o <out>
-             (<out>_desc.txt, <out>_res_P_<n>[_<m>].pdb)
+Command line:
+  <bin> -p <model> -s -i -y -d -w 4 -o <out>
+  (<out>_desc.txt, <out>_res_P_<n>[_<m>].pdb)
 Every job file names its tool (a job without one is from a DoGSiteScorer 2 era stage); a
 job for another tool than this worker's is recorded as failed, never run with the wrong
 binary.
@@ -51,7 +49,7 @@ STALE_HEARTBEAT_S = 120.0     # a claim whose worker heartbeat is older than thi
 DEFAULT_PREFLIGHT_TIMEOUT = 600.0
 DEFAULT_JOB_TIMEOUT = 6 * 3600.0
 LOG_REL = os.path.join("logs", "dogsite-worker.log")
-TOOLS = ("dogsite3", "dogsite2")
+TOOLS = ("dogsite2",)
 DEFAULT_TOOL = "dogsite2"
 LEGACY_TOOL = "dogsite2"      # a job file without a "tool" field
 TOOL_ENV = "POLYPHAR_POCKET_TOOL"
@@ -59,9 +57,8 @@ DOGSITE2_FLAGS = ["-s", "-i", "-y", "-d", "-w", "4"]
 # -s: subpockets, as with DoGSiteScorer 2 (P_<n>_<m> rows and files); -d: write _desc.txt;
 # --writeSiteResiduesPDB: <out>_P_<n>_res.pdb (complete residues, the PocketMatch input);
 # -v 1: errors only.
-DOGSITE3_FLAGS = ["-s", "-d", "--writeSiteResiduesPDB", "-v", "1"]
 STDERR_TAIL = 2000
-HINT = "license/installation problem — see README §Pocket detection (DoGSite3 / DoGSiteScorer)"
+HINT = "license/installation problem — see README §Pocket detection"
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 BENCH_DIR = os.path.join(REPO, "polyphar", "data", "bench")
 # The bench CHAINS (protein models) in BENCH_DIR, timed by --benchmark; the first one is
@@ -81,11 +78,9 @@ modes:
                tool is replaced); without --run-dir nothing else is done
 
 First the binary must agree with --tool (from what it says about itself only: the Tool: line of
-VERSION_INFO next to it, else its --help text); DoGSite3 must be confirmed, DoGSiteScorer 2
-is refused only when the binary is DoGSite3. Then, before claiming any job, the worker runs
-the binary once on polyphar/data/bench/2mjw_B.pdb (preflight, with --tool's command line),
-which must exit 0 and write <out>_desc.txt and residue files named as --tool's are
-(dogsite3 <out>_P_*_res.pdb, dogsite2 <out>_res_P_*.pdb). If any of this fails, or takes
+VERSION_INFO next to it, else its --help text). Then, before claiming any job, the worker
+runs the binary once on polyphar/data/bench/2mjw_B.pdb (preflight), which must exit 0 and
+write <out>_desc.txt and <out>_res_P_*.pdb. If any of this fails, or takes
 longer than --preflight-timeout, it exits with status 3 and the reason, leaving every job
 queued.
 
@@ -222,22 +217,20 @@ def pid_alive(pid):
 
 
 def dogsite_cmd(dogsite, model, out, tool=DEFAULT_TOOL):
-    if tool == "dogsite3":
-        return [dogsite, "-p", model, "-o", out] + DOGSITE3_FLAGS
     return [dogsite, "-p", model] + DOGSITE2_FLAGS + ["-o", out]
 
 
 def out_for(path_without_ext, tool):
-    """`-o` value for a model: dogsite2 kept the model's .pdb in its output names."""
-    return path_without_ext + ".pdb" if tool == "dogsite2" else path_without_ext
+    """`-o` value for a model: DoGSiteScorer 2 keeps the model's .pdb in its output names."""
+    return path_without_ext + ".pdb"
 
 
-RES_PATTERNS = {"dogsite3": "%s_P_*_res.pdb", "dogsite2": "%s_res_P_*.pdb"}
-TOOL_NAMES = {"dogsite3": "DoGSite3", "dogsite2": "DoGSiteScorer 2"}
+RES_PATTERNS = {"dogsite2": "%s_res_P_*.pdb"}
+TOOL_NAMES = {"dogsite2": "DoGSiteScorer 2"}
 
 
 def _version_info(dogsite):
-    """{key: value} of VERSION_INFO next to the binary (DoGSite3 installs one), or {}."""
+    """{key: value} of VERSION_INFO next to the binary, or {}."""
     info = os.path.join(os.path.dirname(os.path.realpath(dogsite)), "VERSION_INFO")
     out = {}
     try:
@@ -263,36 +256,28 @@ def _help_text(dogsite):
 
 def binary_tool(dogsite):
     """Which tool the binary is, from what it says about itself only: the `Tool:` line of
-    VERSION_INFO next to it, else its --help text (DoGSite3 names itself or lists its
-    --writeSiteResiduesPDB option; DoGSiteScorer 2.0.0 lists `-i [ --druggability ]`, which
-    DoGSite3 does not have, or names itself). None when it says neither."""
+    VERSION_INFO next to it, else its --help text (DoGSiteScorer 2.0.0 lists
+    `-i [ --druggability ]`, or names itself). None when it says neither."""
     named = _version_info(dogsite).get("tool", "").lower()
     if named in TOOLS:
         return named
     text = _help_text(dogsite)
     low = text.lower()
-    if "dogsite3" in low or "--writesiteresiduespdb" in low:
-        return "dogsite3"
     if "dogsitescorer" in low or "--druggability" in low:
         return "dogsite2"
     return None
 
 
 def identity_problem(dogsite, tool):
-    """Why `dogsite` must not run as `tool`, or None. dogsite3 must be confirmed; dogsite2 is
-    refused only when the binary identifies itself as DoGSite3."""
+    """Why `dogsite` must not run as `tool`, or None."""
     found = binary_tool(dogsite)
     if found is not None and found != tool:
         return "%s is %s: conflicts with --tool %s" % (dogsite, TOOL_NAMES[found], tool)
-    if found is None and tool == "dogsite3":
-        return ("cannot confirm that %s is DoGSite3 (no VERSION_INFO next to it naming dogsite3 "
-                "and its --help does not look like DoGSite3): conflicts with --tool "
-                "dogsite3" % dogsite)
     return None
 
 
 def tool_version(dogsite):
-    """The binary's version: `Version:` of VERSION_INFO next to it (DoGSite3 installs one),
+    """The binary's version: `Version:` of VERSION_INFO next to it,
     else the first x.y[.z] in its `--help` output, else "unknown"."""
     version = _version_info(dogsite).get("version")
     if version:
@@ -736,17 +721,17 @@ def find_binary(value):
 def parse_args(argv):
     p = argparse.ArgumentParser(
         prog="polyphar-dogsite-worker",
-        description="Run the pocket-detection jobs (DoGSite3 or DoGSiteScorer 2) that "
+        description="Run the pocket-detection jobs (DoGSiteScorer 2) that "
                     "`polyphar pockets` queues in <run>/04_pockets/queue/ (host side; "
                     "Python >= 3.8, stdlib only).",
         epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--run-dir", help="the run folder on this host (required unless "
                                      "only --benchmark)")
     p.add_argument("--dogsite", default=os.environ.get("DOGSITE_BIN"),
-                   help="the tool's binary, e.g. /opt/ZBH/dogsite3/dogsite3 (default: "
+                   help="the DoGSiteScorer 2 binary (default: "
                         "$DOGSITE_BIN)")
     p.add_argument("--tool", default=os.environ.get(TOOL_ENV) or DEFAULT_TOOL,
-                   help="dogsite3 or dogsite2: the tool --dogsite is (default: $%s or %s); "
+                   help="the tool --dogsite is (default: $%s or %s); "
                         "must be the run's --pocket-tool" % (TOOL_ENV, DEFAULT_TOOL))
     p.add_argument("--nprocs", type=int, default=4,
                    help="DoGSiteScorer processes at a time (default: 4)")

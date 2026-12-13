@@ -1,5 +1,5 @@
 """`polyphar run`: the stages ids -> uniprot -> structures -> fix -> pockets -> annotate ->
-select -> similarity -> ligands -> dock in order (or the contiguous range --from .. --to;
+select -> ligands -> dock in order (or the contiguous range --from .. --to;
 benchmark.ORDER is the authority). Each stage runs through the same ETA gate as its
 single-stage subcommand (cli.gate): exact units, ETA printed and notified before the first unit,
 milestone progress, done / FAILED.
@@ -10,8 +10,7 @@ milestone progress, done / FAILED.
   as done (skipped), and a missing one is an error before anything starts.
 * Before the first stage, a preflight checks what later stages need: with ligands or dock
   in range the ligand library exists (and, for ligands with work left, RDKit imports);
-  with dock in range `smina --version` works; with similarity in range the PocketMatch
-  binaries are there. A problem exits 2 before anything starts.
+  with dock in range `smina --version` works. A problem exits 2 before anything starts.
 * Every stage's units() is computed first. A stage with 0 units and a manifest.json whose
   recorded inputs all still have their recorded sha256 is "skipped (done)": not
   benchmarked, not run, no notifications (its manifest counts still feed the failure
@@ -365,8 +364,7 @@ def failed_fraction(stage: str, counts) -> tuple[int, int] | None:
 
 def preflight_problems(layout, args, stages) -> list[str]:
     """What the stages in range need from outside the run folder's earlier stages: the
-    ligand library (ligands and dock), a working smina (dock), RDKit (ligands), the
-    PocketMatch binaries (similarity)."""
+    ligand library (ligands and dock), a working smina (dock), RDKit (ligands)."""
     problems = []
     wants_library = {"dock", "ligands"} & set(stages)
     if wants_library:
@@ -404,13 +402,6 @@ def preflight_problems(layout, args, stages) -> list[str]:
         elif dock.smina_version() == "unavailable":
             problems.append(f"dock: smina ({dock.smina_bin()}) not runnable "
                             "(`smina --version` failed)")
-    if "similarity" in stages:
-        from polyphar.stages import similarity
-
-        try:
-            similarity._pm_bin_dir(args)
-        except (OSError, ValueError) as exc:
-            problems.append(f"similarity: {exc}")
     return problems
 
 

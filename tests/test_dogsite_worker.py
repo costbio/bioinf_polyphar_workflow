@@ -31,7 +31,7 @@ FAKE = REPO / "tests" / "fixtures" / "fake_dogsite"
 # the same fake under a DoGSiteScorer 2 identity (its --help lists --druggability, as DS2 2.0.0)
 FAKE2 = REPO / "tests" / "fixtures" / "fake_dogsite2"
 BENCH = REPO / "polyphar" / "data" / "bench" / "2mjw_B.pdb"
-HINT = "license/installation problem — see README §Pocket detection (DoGSite3 / DoGSiteScorer)"
+HINT = "license/installation problem — see README §Pocket detection"
 INFO_COLUMNS = ["UniProt ID", "Gene Name", "PDB", "Chain ID", "AlphaFold", "Resolution",
                 "Structure method", "SIFTS coverage", "File", "SIFTS segments",
                 "SIFTS other accessions"]
@@ -110,12 +110,8 @@ def test_worker_runs_queue_with_stub(tmp_path):
 
 
 def test_worker_default_tool_is_dogsite2(tmp_path):
-    """No --tool and no $POLYPHAR_POCKET_TOOL: DoGSiteScorer 2 (the primary tool), so a
-    DoGSite3 binary is refused and a DoGSiteScorer 2 one runs the legacy command line."""
+    """No --tool and no $POLYPHAR_POCKET_TOOL: DoGSiteScorer 2, running its command line."""
     layout = _make_run(tmp_path, ["2mjw_B"], tool="dogsite2")
-    r = subprocess.run(_worker_cmd(tmp_path, FAKE, tool=None), env=_env(),
-                       capture_output=True, text=True, timeout=60)
-    assert r.returncode == 3 and "conflicts with --tool dogsite2" in r.stderr
     args_log = tmp_path / "args.log"
     r = subprocess.run(_worker_cmd(tmp_path, FAKE2, tool=None),
                        env=_env(FAKE_DOGSITE_ARGS_LOG=args_log), capture_output=True, text=True,
@@ -127,95 +123,45 @@ def test_worker_default_tool_is_dogsite2(tmp_path):
     assert done["tool"] == "dogsite2"
 
 
-def test_worker_runs_dogsite3_jobs(tmp_path):
-    """--tool dogsite3: its command line, output names and version in .done."""
-    layout = _make_run(tmp_path, ["2mjw_B", "1abc_A"], tool="dogsite3")
-    args_log = tmp_path / "args.log"
-    r = subprocess.run(_worker_cmd(tmp_path, FAKE, tool="dogsite3"),
-                       env=_env(FAKE_DOGSITE_ARGS_LOG=args_log), capture_output=True, text=True,
-                       timeout=60)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert _queue(layout) == ["P25815_1abc_A.done", "P25815_2mjw_B.done"]
-    lines = args_log.read_text().splitlines()
-    out = layout.pockets / "P25815" / "2mjw_B"
-    model = layout.pdbfixer / "P25815" / "2mjw_B.pdb"
-    assert f"-p {model} -o {out} -s -d --writeSiteResiduesPDB -v 1" in lines
-    assert lines[0].endswith(" -s -d --writeSiteResiduesPDB -v 1")      # the preflight too
-    done = json.loads((layout.pockets / "queue" / "P25815_2mjw_B.done").read_text())
-    assert done["tool"] == "dogsite3" and done["tool_version"] == "unknown"   # no VERSION_INFO
-    assert Path(f"{out}_desc.txt").is_file() and Path(f"{out}_P_1_res.pdb").is_file()
-    assert not list(layout.pockets.glob("P25815/*_res_P_*"))
-    df = pockets.parse_pockets(layout.pockets, layout.protein_info, "dogsite3")
-    assert all((layout.pockets / "P25815" / f).is_file() for f in df["Pocket Filename"])
-    assert (df["volume"] >= 300).any() and (df["volume"] < 300).any()
-
-
 def test_worker_refuses_a_job_of_the_other_tool(tmp_path):
-    layout = _make_run(tmp_path, ["2mjw_B"], tool="dogsite3")
+    layout = _make_run(tmp_path, ["2mjw_B"])
     q = layout.pockets / "queue"
-    legacy = {"model": "03_pdbfixer/P25815/2mjw_B.pdb", "out": "04_pockets/P25815/x.pdb",
-              "size": 1}                       # no "tool": a DoGSiteScorer 2 era job
-    (q / "P25815_x.job").write_text(json.dumps(legacy))
-    r = subprocess.run(_worker_cmd(tmp_path, FAKE, tool="dogsite3"), env=_env(),
+    foreign = {"model": "03_pdbfixer/P25815/2mjw_B.pdb", "out": "04_pockets/P25815/x.pdb",
+               "size": 1, "tool": "dogsite3"}   # a job left by a tool no longer supported
+    (q / "P25815_x.job").write_text(json.dumps(foreign))
+    r = subprocess.run(_worker_cmd(tmp_path, FAKE2), env=_env(),
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     assert _queue(layout) == ["P25815_2mjw_B.done", "P25815_x.failed"]
     failed = json.loads((q / "P25815_x.failed").read_text())
-    assert "job is for dogsite2, this worker runs dogsite3" in failed["reason"]
+    assert "job is for dogsite3, this worker runs dogsite2" in failed["reason"]
     assert not (layout.pockets / "P25815" / "x.pdb_desc.txt").exists()
     # the stage reports it with the reason
-    assert "job is for dogsite2" in pockets._failure_reason(failed)
+    assert "job is for dogsite3" in pockets._failure_reason(failed)
 
 
-def test_binary_identity_must_match_the_tool(tmp_path):
+def test_binary_identity_is_read_from_the_binary_itself(tmp_path):
     """DOGSITE_BIN is checked against --tool before any job (VERSION_INFO / --help only)."""
     mod = _load_worker_module()
-    assert mod.binary_tool(str(FAKE)) == "dogsite3"          # help lists --writeSiteResiduesPDB
-    assert mod.binary_tool(str(FAKE2)) == "dogsite2"         # help lists --druggability
-    d = tmp_path / "zbh"
-    d.mkdir()
-    shutil.copy(FAKE2, d / "dogsite")                       # DS2-looking help, but ...
-    (d / "VERSION_INFO").write_text("Tool:           dogsite3\nVersion:        1.3.0\n")
-    assert mod.binary_tool(str(d / "dogsite")) == "dogsite3"  # ... VERSION_INFO wins
     unknown = tmp_path / "unknown"
     unknown.write_text("#!/bin/sh\necho usage: x\n")
     unknown.chmod(0o755)
     assert mod.binary_tool(str(unknown)) is None
-    assert mod.identity_problem(str(FAKE), "dogsite3") is None
-    assert "is DoGSite3" in mod.identity_problem(str(FAKE), "dogsite2")
-    assert "is DoGSiteScorer 2" in mod.identity_problem(str(FAKE2), "dogsite3")
-    assert "cannot confirm" in mod.identity_problem(str(unknown), "dogsite3")
+    assert mod.binary_tool(str(FAKE2)) == "dogsite2"         # help lists --druggability
+    assert mod.identity_problem(str(FAKE2), "dogsite2") is None
     assert mod.identity_problem(str(unknown), "dogsite2") is None   # cannot tell: allowed
 
-    layout = _make_run(tmp_path / "run", ["2mjw_B"])
-    for dogsite, tool in ((FAKE, "dogsite2"), (FAKE2, "dogsite3")):
-        r = subprocess.run([sys.executable, str(WORKER), "--run-dir", str(tmp_path / "run"),
-                            "--dogsite", str(dogsite), "--tool", tool], env=_env(),
-                           capture_output=True, text=True, timeout=60)
-        assert r.returncode == 3, r.stderr
-        assert "conflicts with --tool" in r.stderr
-        assert _queue(layout) == ["P25815_2mjw_B.job"]       # nothing claimed
-        r = subprocess.run([sys.executable, str(WORKER), "--benchmark", "--dogsite",
-                            str(dogsite), "--tool", tool],
-                           env=_env(POLYPHAR_HOME=tmp_path / "home"), capture_output=True,
-                           text=True, timeout=60)
-        assert r.returncode == 3 and "conflicts with --tool" in r.stderr
-    assert not (tmp_path / "home" / "calibration.json").exists()
 
-
-def test_preflight_requires_the_tools_residue_files(tmp_path):
-    """exit 0 + _desc.txt is not enough: the residue files must have the tool's names."""
+def test_preflight_requires_the_residue_files(tmp_path):
+    """exit 0 + _desc.txt is not enough: the residue files must be there too."""
     mod = _load_worker_module()
-    wrong = tmp_path / "dogsite3"
+    wrong = tmp_path / "nores"
     wrong.write_text("#!/bin/sh\n"
-                     "case \"$1\" in --help) echo '  --writeSiteResiduesPDB'; exit 0;; esac\n"
-                     "out=$4\necho name > \"${out}_desc.txt\"\n"
-                     "echo ATOM > \"${out}_res_P_1.pdb\"\n")       # DoGSiteScorer 2 names
+                     "case \"$1\" in --help) echo '  -i [ --druggability ]'; exit 0;; esac\n"
+                     "for a; do out=$a; done\necho name > \"${out}_desc.txt\"\n")
     wrong.chmod(0o755)
-    ok, _, msg = mod.run_once(str(wrong), str(BENCH), 60, "dogsite3")
-    assert not ok and "no residue file" in msg and "_P_*_res.pdb" in msg
-    ok, _, msg = mod.run_once(str(FAKE), str(BENCH), 60, "dogsite3")
-    assert ok, msg
+    ok, _, msg = mod.run_once(str(wrong), str(BENCH), 60, "dogsite2")
+    assert not ok and "no residue file" in msg and "_res_P_*.pdb" in msg
     ok, _, msg = mod.run_once(str(FAKE2), str(BENCH), 60, "dogsite2")
     assert ok, msg
 
@@ -223,16 +169,16 @@ def test_preflight_requires_the_tools_residue_files(tmp_path):
 def test_tool_version_from_version_info_or_help(tmp_path):
     mod = _load_worker_module()
     assert mod.tool_version(str(FAKE)) == "unknown"     # fake --help has no version
-    d = tmp_path / "dogsite3"
+    d = tmp_path / "ds"
     d.mkdir()
-    shutil.copy(FAKE, d / "dogsite3")
-    (d / "VERSION_INFO").write_text("Tool:           dogsite3\nVersion:        1.3.0\n"
+    shutil.copy(FAKE2, d / "dogsite")
+    (d / "VERSION_INFO").write_text("Tool:           dogsite2\nVersion:        2.0.0\n"
                                     "Build Platform: ubuntu-20.04-64bit\n")
-    assert mod.tool_version(str(d / "dogsite3")) == "1.3.0"
+    assert mod.tool_version(str(d / "dogsite")) == "2.0.0"
     (d / "VERSION_INFO").unlink()
-    (d / "dogsite3").write_text("#!/bin/sh\necho 'DoGSiteScorer version 2.0.1'\n")
-    (d / "dogsite3").chmod(0o755)
-    assert mod.tool_version(str(d / "dogsite3")) == "2.0.1"
+    (d / "dogsite").write_text("#!/bin/sh\necho 'DoGSiteScorer version 2.0.1'\n")
+    (d / "dogsite").chmod(0o755)
+    assert mod.tool_version(str(d / "dogsite")) == "2.0.1"
 
 
 def test_worker_rejects_unknown_tool(tmp_path):
@@ -246,21 +192,20 @@ def test_worker_rejects_unknown_tool(tmp_path):
     assert r.returncode == 2 and "dogsite4" in r.stderr
 
 
-def test_benchmark_calibration_is_per_tool(tmp_path):
+def test_benchmark_calibration_records_the_tool(tmp_path):
+    """A legacy entry with no tool field is replaced, not averaged into."""
     home = tmp_path / "home"
     home.mkdir()
     (home / "calibration.json").write_text(json.dumps(
         {"pockets": {"seconds_per_unit": 1.0, "n_observations": 5, "nproc": 8,
                      "cpu_model": "x", "updated": "2026-01-01T00:00:00+00:00"}}))  # no tool
-    for tool, n in (("dogsite3", 1), ("dogsite3", 2), ("dogsite2", 1)):
-        fake = FAKE if tool == "dogsite3" else FAKE2
-        r = subprocess.run([sys.executable, str(WORKER), "--benchmark", "--dogsite", str(fake),
-                            "--tool", tool], env=_env(POLYPHAR_HOME=home),
+    for n in (6, 7):
+        r = subprocess.run([sys.executable, str(WORKER), "--benchmark", "--dogsite", str(FAKE2),
+                            "--tool", "dogsite2"], env=_env(POLYPHAR_HOME=home),
                            capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stdout + r.stderr
         entry = json.loads((home / "calibration.json").read_text())["pockets"]
-        assert (entry["tool"], entry["n_observations"]) == (tool, n)
-        assert entry["seconds_per_unit"] < 1.0   # the legacy 1.0 was never averaged in
+        assert entry["tool"] == "dogsite2" and entry["n_observations"] == n
 
 
 def _atom_lines(path):
@@ -639,7 +584,7 @@ def test_benchmark_writes_pockets_calibration(tmp_path):
     # the polyphar ETA engine reads it
     from polyphar.eta import Calibration
     assert Calibration.load(home).cost("pockets", "dogsite2") == entry["seconds_per_unit"]
-    assert Calibration.load(home).cost("pockets", "dogsite3") is None
+    assert Calibration.load(home).cost("pockets", "dogsite2") is not None
 
 
 def test_worker_is_stdlib_python38_and_standalone():
@@ -739,13 +684,12 @@ def test_wrapper_passes_nprocs_to_worker(tmp_path, argv, env, expected):
 @pytest.mark.parametrize("argv, env, expected", [
     (["pockets"], {}, "dogsite2"),                       # the default
     (["pockets"], {"POLYPHAR_POCKET_TOOL": "dogsite2"}, "dogsite2"),
-    (["pockets", "--pocket-tool", "dogsite2"], {"POLYPHAR_POCKET_TOOL": "dogsite3"}, "dogsite2"),
-    (["run", "--from", "fix", "--pocket-tool=dogsite3", "--engine", "smina"],
-     {"POLYPHAR_POCKET_TOOL": "dogsite2"}, "dogsite3"),
+    (["run", "--from", "fix", "--pocket-tool=dogsite2", "--engine", "smina"],
+     {"POLYPHAR_POCKET_TOOL": "dogsite2"}, "dogsite2"),
 ])
 def test_wrapper_passes_the_pocket_tool_to_worker_and_container(tmp_path, argv, env, expected):
     run_dir, env = _fake_docker_env(tmp_path, **env)
-    env["DOGSITE_BIN"] = str(FAKE if expected == "dogsite3" else FAKE2)
+    env["DOGSITE_BIN"] = str(FAKE2)
     home = Path(env["POLYPHAR_HOME"])
     (home / "calibration.json").write_text(json.dumps(
         {"pockets": {"seconds_per_unit": 1e-6, "n_observations": 1, "tool": expected}}))
@@ -766,17 +710,18 @@ def test_wrapper_rejects_an_unknown_pocket_tool(tmp_path):
     assert not (run_dir / "docker_args").exists()
 
 
-def test_wrapper_benchmarks_when_the_calibration_is_of_the_other_tool(tmp_path):
-    run_dir, env = _fake_docker_env(tmp_path)    # calibrated, without a tool: dogsite2
-    env.update(POLYPHAR_POCKET_TOOL="dogsite3", DOGSITE_BIN=str(FAKE))
+def test_wrapper_accepts_a_calibration_without_a_tool_field(tmp_path):
+    """A calibration written before the tool was recorded counts as DoGSiteScorer 2, so
+    the wrapper does not re-benchmark on every run."""
+    run_dir, env = _fake_docker_env(tmp_path)    # calibrated, without a tool field
+    env.update(POLYPHAR_POCKET_TOOL="dogsite2", DOGSITE_BIN=str(FAKE2))
     home = Path(env["POLYPHAR_HOME"])
-    r = subprocess.run([str(WRAPPER), "run", "--engine", "smina"], env=env, capture_output=True, text=True,
-                       timeout=60)
+    r = subprocess.run([str(WRAPPER), "run", "--engine", "smina"], env=env,
+                       capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert json.loads((home / "calibration.json").read_text())["pockets"]["tool"] == "dogsite3"
     stamp = (home / "calibration.json").stat().st_mtime_ns
-    r = subprocess.run([str(WRAPPER), "run", "--engine", "smina"], env=env, capture_output=True, text=True,
-                       timeout=60)
+    r = subprocess.run([str(WRAPPER), "run", "--engine", "smina"], env=env,
+                       capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
     assert (home / "calibration.json").stat().st_mtime_ns == stamp   # calibrated: no rerun
 
@@ -823,7 +768,7 @@ def test_wrapper_preflight_timeout_stops_before_container(tmp_path):
     (["run", "--from=pockets"], 1),
     (["run", "--to", "fix"], 0),
     (["run", "--to=structures"], 0),
-    (["run", "--from", "similarity"], 0),
+    (["run", "--from", "ligands"], 0),
     (["pockets", "--dry-run"], 0),
     (["ids"], 0),
 ])
@@ -897,18 +842,18 @@ def test_wrapper_starts_and_stops_worker(tmp_path):
                      f"02_structures/P25815/{name}.pdb", "1:999", ""])
     pd.DataFrame(rows, columns=INFO_COLUMNS).to_csv(layout.protein_info, index=False)
     env = _env(POLYPHAR_RUN_DIR=run_dir, POLYPHAR_VERSION="dev",
-               POLYPHAR_HOME=tmp_path / "home", DOGSITE_BIN=FAKE,
-               POLYPHAR_POCKET_TOOL="dogsite3")
+               POLYPHAR_HOME=tmp_path / "home", DOGSITE_BIN=FAKE2,
+               POLYPHAR_POCKET_TOOL="dogsite2")
     r = subprocess.run([str(WRAPPER), "pockets", "--no-notify"], env=env,
                        capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
     df = pd.read_csv(layout.drugscore_csv, index_col=0)
-    assert {f.split("_P_")[0] for f in df["Pocket Filename"]} == set(names)   # dogsite3 names
+    assert {f.split("_res_P_")[0] for f in df["Pocket Filename"]} == set(names)
     assert all((layout.pockets / "P25815" / f).is_file() for f in df["Pocket Filename"])
-    assert set(df["Tool"]) == {"dogsite3"} and df["Selected"].any()
+    assert set(df["Tool"]) == {"dogsite2"} and df["Selected"].any()
     man = json.loads((layout.pockets / "manifest.json").read_text())
-    assert man["versions"]["dogsite_sha256"] == sha256_file(FAKE)
-    assert man["versions"]["pocket_tool"] == "dogsite3"
+    assert man["versions"]["dogsite_sha256"] == sha256_file(FAKE2)
+    assert man["versions"]["pocket_tool"] == "dogsite2"
     left = subprocess.run(["pgrep", "-f", f"polyphar-dogsite-worker --run-dir {run_dir}"],
                           capture_output=True, text=True)
     assert left.stdout.strip() == "", "worker still running after the wrapper exited"

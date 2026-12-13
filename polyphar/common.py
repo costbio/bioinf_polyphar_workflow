@@ -17,8 +17,6 @@ from urllib3.util.retry import Retry
 
 USER_AGENT = "polyphar (+https://github.com/costbio/bioinf_polyphar_workflow)"
 
-# PocketMatch limits pocket names to 32 characters.
-PM_NAME_LIMIT = 32
 
 
 class RunLayout:
@@ -65,14 +63,6 @@ class RunLayout:
     @property
     def drugscore_csv(self) -> Path:
         return self.pockets / "DrugScore.csv"
-
-    @property
-    def similarity(self) -> Path:
-        return self.run_dir / "05_similarity"
-
-    @property
-    def pocketsim_csv(self) -> Path:
-        return self.similarity / "Pocketsim.csv"
 
     @property
     def targets(self) -> Path:

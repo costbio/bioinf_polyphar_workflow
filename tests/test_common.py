@@ -6,7 +6,6 @@ from pathlib import Path
 import pytest
 
 from polyphar.common import (
-    PM_NAME_LIMIT,
     RunLayout,
     WorkUnits,
     append_failure,
@@ -15,14 +14,13 @@ from polyphar.common import (
 )
 
 SUBCOMMANDS = [
-    "ids", "uniprot", "structures", "fix", "pockets", "similarity",
+    "ids", "uniprot", "structures", "fix", "pockets",
     "select", "dock", "run", "estimate", "benchmark",
 ]
 
 
 def test_layout_paths(tmp_path):
     lay = RunLayout(tmp_path)
-    assert lay.pocketsim_csv == tmp_path / "05_similarity/Pocketsim.csv"
     assert lay.inputs == tmp_path / "inputs"
     assert lay.ids_txt == tmp_path / "00_ids/ids.txt"
     assert lay.uniprot_csv == tmp_path / "01_uniprot/uniprot.csv"
@@ -31,16 +29,11 @@ def test_layout_paths(tmp_path):
     assert lay.pdbfixer == tmp_path / "03_pdbfixer"
     assert lay.pockets == tmp_path / "04_pockets"
     assert lay.drugscore_csv == tmp_path / "04_pockets/DrugScore.csv"
-    assert lay.similarity == tmp_path / "05_similarity"
     assert lay.targets == tmp_path / "06_targets"
     assert lay.final_targets_csv == tmp_path / "06_targets/final_targets.csv"
     assert lay.docking == tmp_path / "07_docking"
     assert lay.logs == tmp_path / "logs"
     assert lay.stage_dir("01_uniprot") == tmp_path / "01_uniprot"
-
-
-def test_pm_name_limit():
-    assert PM_NAME_LIMIT == 32
 
 
 def test_workunits_frozen():

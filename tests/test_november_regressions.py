@@ -13,7 +13,7 @@ mechanism each shares: an upstream tool answered in a way the code read as succe
 import pytest
 
 from polyphar import geometry, modelling
-from polyphar.stages import ligands, similarity
+from polyphar.stages import ligands
 
 
 def _pdb(path, residues, origin=(0.0, 0.0, 0.0)):
@@ -84,39 +84,11 @@ def test_the_rule_is_the_element_set_not_a_list_of_known_drugs():
     assert ordinary == ""
 
 
-# --- 3. an input PocketMatch cannot type -----------------------------------------------
-
-def test_a_pocket_with_one_unmodelled_residue_never_reaches_pocketmatch(tmp_path):
-    """Step3-PM_serial does not fail on an input it cannot handle, it SPINS: 100% CPU,
-    ~1 MB RSS, no output, no error. One UNK residue in an otherwise healthy pocket is
-    enough, and six such pockets stalled 11 of Cluster1's 66 jobs for 2.5 hours."""
-    good = _pdb(tmp_path / "good.pdb", [LEU] * 8)
-    one_unk = _pdb(tmp_path / "one_unk.pdb", [LEU] * 7 + [UNK])
-    found = {p.name for p in similarity.untypable_pockets([good, one_unk])}
-    assert found == {"one_unk.pdb"}
-
-
-def test_a_job_that_will_not_finish_is_killed_rather_than_waited_on(tmp_path):
-    """The general guard behind the specific one: PocketMatch spins rather than failing,
-    so every job is bounded. Without this the stage waits for ever with no diagnostic."""
-    assert similarity.PM_JOB_TIMEOUT > 0
-    fake = tmp_path / "bin"
-    fake.mkdir()
-    for name in (similarity.CABBAGE, similarity.END_FILE):
-        (fake / name).write_text("#!/bin/sh\nexit 0\n")
-    (fake / similarity.PM_SERIAL).write_text("#!/bin/sh\nsleep 30\n")
-    for name in similarity.PM_BINARIES:
-        (fake / name).chmod(0o755)
-    src = _pdb(tmp_path / "p.pdb", [LEU] * 4)
-    with pytest.raises(similarity.PocketMatchError, match="did not finish"):
-        similarity.run_pocketmatch([src], fake, tmp_path / "work", records=[src], timeout=1)
-
-
 # --- the shared shape ------------------------------------------------------------------
 
 def test_an_unmodelled_pocket_is_dropped_before_it_can_be_docked(tmp_path):
     """A pocket lined by traced main chain has no chemistry: docking it scores a backbone
-    groove. Same root as the PocketMatch hang, one stage earlier."""
+    groove."""
     pocket = _pdb(tmp_path / "p.pdb", [UNK] * 10)
     frac, bad, total = modelling.unmodelled_fraction(pocket)
     assert (frac, bad, total) == (1.0, 10, 10)

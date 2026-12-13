@@ -35,7 +35,6 @@ STAGES = {
                 "detect pockets (DoGSite3 or DoGSiteScorer 2, host only)"),
     "annotate": ("polyphar.stages.annotate",
                  "per-pocket geometry from existing outputs (no DoGSiteScorer)"),
-    "similarity": ("polyphar.stages.similarity", "PocketMatch pocket similarity"),
     "select": ("polyphar.stages.select", "select polypharmacology targets"),
     "ligands": ("polyphar.stages.ligands",
                 "prepare the docking ligand library (filter + MMFF94 conformers)"),

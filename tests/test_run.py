@@ -98,7 +98,7 @@ def fake(monkeypatch, tmp_path):
 def _calibrate_all(home):
     c = Calibration.load(home)
     for s in ("uniprot", "structures", "fix", "pockets", "annotate",
-              "similarity", "dock"):
+              "dock"):
         c.update(s, 1.0)
     c.save()
 
@@ -206,12 +206,12 @@ def test_uncalibrated_stage_is_benchmarked_first_except_pockets(fake, capsys):
     c = Calibration.load(fake.home)
     c.update("uniprot", 1.0)      # calibrated: no benchmark
     c.save()
-    assert _main(fake, "--from", "uniprot", "--to", "similarity") == 0
+    assert _main(fake, "--from", "uniprot", "--to", "select") == 0
     benches = [e[1] for e in fake.events if e[0] == "benchmark"]
-    assert benches == [("structures",), ("fix",), ("similarity",)]
+    assert benches == [("structures",), ("fix",)]
     # each benchmark runs after its stage's units() (no benchmark when 0 units are left)
     # and before the stage's ETA / start notification
-    for s in ("structures", "fix", "similarity"):
+    for s in ("structures", "fix"):
         i = fake.events.index(("benchmark", (s,)))
         assert fake.events.index(("units", s)) < i < fake.events.index(("notify",
                                                                         f"{s} starting"))
@@ -233,7 +233,7 @@ def test_dry_run_prints_the_estimate_table_and_runs_nothing(fake, capsys, monkey
 def test_run_accepts_the_stage_options():
     args = cli.build_parser().parse_args(
         ["run", "--txt", "inputs/ids.txt", "--ph", "7.0", "--worker-timeout", "60",
-         "--pm-bin-dir", "/opt/pm", "--per-protein", "3", "--exclude",
+         "--per-protein", "3", "--exclude",
          "--library", "inputs/x.sdf", "--seed", "7", "--replicates", "5",
          "--threads-per-job", "2", "--unit-timeout", "100"])
     assert args.txt == "inputs/ids.txt" and args.per_protein == 3 and args.exclude == []
@@ -291,13 +291,13 @@ def test_resume_skips_finished_stages_and_estimates_only_remaining_units(fake, c
 
     assert _main(fake, "--engine", "smina") == 0   # no ids options: ids.txt exists
     assert _runs(fake.events) == ["fix", "pockets", "annotate", "select",
-                                  "similarity", "ligands", "dock"]
+                                  "ligands", "dock"]
     out = capsys.readouterr().out
     # ETA only for the remaining work: fix has 1 unit left
     assert "fix: 1 units (things) - ETA" in out
     starts = [t for t, _, _ in fake.notes if t.endswith(" starting")]
     assert starts == [f"{s} starting" for s in ("fix", "pockets", "annotate", "select",
-                                                "similarity", "ligands", "dock")]
+                                                "ligands", "dock")]
     summary = fake.notes[-1][1]
     for s in ("ids", "uniprot", "structures"):
         line = next(l for l in summary.splitlines() if l.startswith(s + " "))
@@ -462,7 +462,7 @@ def test_preflight_problem_stops_before_the_first_stage(fake, capsys):
     assert "ligand library /x.sdf not found" in capsys.readouterr().err
 
 
-def test_preflight_checks_library_smina_and_pocketmatch(fake, tmp_path, monkeypatch):
+def test_preflight_checks_library_and_smina(fake, tmp_path, monkeypatch):
     from polyphar.common import RunLayout
     from polyphar.stages import dock
 
@@ -473,11 +473,10 @@ def test_preflight_checks_library_smina_and_pocketmatch(fake, tmp_path, monkeypa
     args = argparse.Namespace(library="inputs/missing.sdf", engine="smina",
                               pm_bin_dir=str(tmp_path / "nopm"))
     monkeypatch.setattr(dock, "smina_version", lambda: "unavailable")
-    problems = check(layout, args, ["similarity", "select", "dock"])
+    problems = check(layout, args, ["select", "dock"])
     text = "\n".join(problems)
     assert "missing.sdf not found" in text
     assert "smina" in text and "not runnable" in text
-    assert "PocketMatch" in text
     assert check(layout, args, ["uniprot", "structures"]) == []   # neither in range
 
 
@@ -497,7 +496,7 @@ def test_keep_going_overrides_the_failed_fraction(fake):
     _calibrate_all(fake.home)
     fake.state["counts"]["pockets"] = {"failed": 3, "models": 10}
     assert _main(fake, "--from", "pockets", "--keep-going", "--engine", "smina") == 3
-    assert _runs(fake.events) == ["pockets", "annotate", "select", "similarity",
+    assert _runs(fake.events) == ["pockets", "annotate", "select",
                                   "ligands", "dock"]
 
 

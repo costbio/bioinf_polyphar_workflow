@@ -1,4 +1,4 @@
-"""Shared spawn-process pool for the CPU stages (fix, similarity, dock).
+"""Shared spawn-process pool for the CPU stages (fix, dock).
 
 run_pool(tasks, nprocs, on_result, on_failure) runs [(item, fn, args)] on spawn process
 pools. When a worker dies hard (segfault, OOM kill: BrokenProcessPool), the tasks that were
