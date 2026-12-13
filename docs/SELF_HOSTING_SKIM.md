@@ -53,37 +53,37 @@ only checks for emptiness, so a placeholder satisfies the two we do not have.
 - **Citation counts** (optional, enables the most-cited article ordering SKiM-GPT uses):
   an iCite snapshot from NIH figshare, extracted into `_data/_icite`.
 
-## POSEIDON: fit, and two blockers
+## Fitting it on a workstation: two blockers
 
 Checked 2026-12-05 over ssh.
 
 | | |
 |---|---|
 | CPU / RAM | 64 cores, 125 GB — ample for KM/SKiM |
-| `/media/ilayda/Elements` | 7.3 TB, **5.0 TB free** — ample |
+| `/data` | 7.3 TB, **5.0 TB free** — ample |
 | Docker | 27.5.0, present |
 | **`/` (root)** | 439 GB, **7.6 GB free (99 % full)** |
 | **GPU** | none (`nvidia-smi` not found) |
 
 1. **Docker's root dir is `/var/lib/docker`, on the full partition.** The images alone will
    not fit. Move the data-root to the Elements disk (`/etc/docker/daemon.json`,
-   `{"data-root": "/media/ilayda/Elements/docker"}`, then restart dockerd) before anything
+   `{"data-root": "/data/docker"}`, then restart dockerd) before anything
    else, and bind `_data` to the Elements disk too — the apptainer sandbox image is
    written there and uses roughly double a `.sif`.
-2. **No GPU**, so the relevance filter cannot be served locally on POSEIDON. Either use
+2. **No GPU**, so the relevance filter cannot be served locally on the host. Either use
    CHTC's public Triton endpoint, or serve `lexu14/porpoise1` with vLLM wherever we have a
    GPU (the same Colab L4/T4 arrangement the docking used) and point `SERVER_URL` there.
 
 ## Recipe
 
 ```bash
-# on POSEIDON, once
+# on the host, once
 sudo tee /etc/docker/daemon.json <<'EOF'
-{"data-root": "/media/ilayda/Elements/docker"}
+{"data-root": "/data/docker"}
 EOF
 sudo systemctl restart docker
 
-mkdir -p /media/ilayda/Elements/fast_km/_data && cd /media/ilayda/Elements/fast_km
+mkdir -p /data/fast_km/_data && cd /data/fast_km
 # docker-compose.yml: image rmillikin/fast-km:latest + redis, per the fast_km README,
 # with ./_data mounted and API_PORT=5099
 ```
@@ -115,15 +115,15 @@ which makes the SKM step reproducible in a way the web service cannot be. If we 
 way, the KinderMiner positive sets (`km_hcc`, `km_ad`) should be regenerated on the same
 corpus so every literature number in the paper comes from one snapshot.
 
-## Measured on POSEIDON, 2026-12-05/06
+## Measured on a 16-core workstation
 
-fast_km is installed and verified at `/home/ilayda/fast_km` (containers `fastkm-server`,
+fast_km is installed and verified at `~/fast_km` (containers `fastkm-server`,
 `fastkm-redis`, API on **5099**, dashboard on 8501, both `restart: unless-stopped`). The
 smoke test passed end to end: add document -> index -> KinderMiner query -> expected hit.
-grinn was never touched; dockerd was never restarted.
+No other service on the host was touched, and dockerd was never restarted.
 
 **The data-root was NOT moved, and does not need to be.** Two reasons:
-`/media/ilayda/Elements` is **NTFS** (`fuseblk`, `/dev/sdd1`), which overlay2 cannot use;
+the large volume is **NTFS** (`fuseblk`), which overlay2 cannot use;
 and pruning 92 GB of Docker build cache took `/` from 99 % to 77 % full, which is more
 space than the ~2 GB of images fast_km needs. `docker builder prune -af` removed no image,
 container or volume, and needed no sudo (membership of the `docker` group is enough).
@@ -154,8 +154,8 @@ preceding index rebuild, not a real dip.
 | target | verdict |
 |---|---|
 | `/` (ext4, 95 GB free) | **too small.** Even deleting all 81 GB of unused images reaches only ~176 GB, and costs the polyphar provenance tags. |
-| `/media/ilayda/Elements` (NTFS, 5 TB) | holds the bytes, but it is ntfs-3g over FUSE and this is a 250 GB write-heavy SQLite workload. POSIX advisory locking over FUSE is the known weak point. Not recommended for the databases; fine for staging. |
-| `/dev/sde1` -> `/home/frust_data` (ext4, 1.7 TB free) | the only comfortable fit, **but it is another project's disk** (`root:bioinfo`, setgid, mounted 2026-12-01, populated by user `nihan`). Needs that group's agreement. `onur` is already in `bioinfo`; `ilayda` is not. |
+| `/data` (NTFS, 5 TB) | holds the bytes, but it is ntfs-3g over FUSE and this is a 250 GB write-heavy SQLite workload. POSIX advisory locking over FUSE is the known weak point. Not recommended for the databases; fine for staging. |
+| a large ext4 volume (>= 1.7 TB free) | the only comfortable fit. If the volume belongs to another group, check that you may write to it before loading 250 GB onto it. |
 
 ### Before the production load
 
@@ -166,11 +166,10 @@ relative to it. A clean load gives a documented snapshot we can cite in Methods.
 ### Operational notes
 
 - `API_PORT=5099`, not 8000: `skimgpt/skim_and_km_api.py:92` hardcodes `localhost:5099`.
-- Our Redis is deliberately unpublished; grinn already owns host 6379.
+- Leave Redis unpublished if another service already owns host port 6379.
 - Launch long jobs with `nohup setsid ... < /dev/null &`. A plain backgrounded `docker exec`
   dies with the ssh session; `setsid` survived a full network outage mid-pilot.
-- POSEIDON reaches the world through a headscale mesh relay (142.93.128.72). When that
-  tunnel drops, port 50002 first accepts TCP with no banner, then refuses outright, while
-  the relay keeps serving HTTP. The host itself stays up -- uptime was 549 days across the
-  2026-12-05 outage.
+- If the host is reached through a mesh-VPN relay, a dropped tunnel looks like a dead
+  service: the forwarded port first accepts TCP with no banner, then refuses outright,
+  while the relay keeps serving HTTP. Check the tunnel before the container.
 
