@@ -639,7 +639,7 @@ _UNK = ("UNK", ["N", "CA", "C", "O", "CB"])
 
 def test_a_pocket_lined_by_unmodelled_backbone_is_dropped_with_a_reason(tmp_path):
     """The 6BQ1 shape: every lining residue is traced main chain, so there is no
-    chemistry to dock against and PocketMatch hangs on it."""
+    chemistry to dock against."""
     layout = RunLayout(tmp_path)
     _pocket_pdb(layout.pockets / "P1" / "good_res_P_1.pdb", [_REAL] * 8)
     _pocket_pdb(layout.pockets / "P2" / "unk_res_P_1.pdb", [_UNK] * 8)

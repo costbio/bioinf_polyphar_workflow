@@ -284,12 +284,14 @@ def test_progress_size_mode_advance_without_size_uses_mean_unit_size(tmp_path):
 
 
 def test_pockets_calibration_is_per_tool(tmp_path):
+    """A calibration naming another tool is never reused; dogsite3 is the value real
+    legacy calibration.json files carry."""
     from polyphar.eta import Calibration, estimate_stage
     from polyphar.common import WorkUnits
 
     cal = Calibration(tmp_path / "calibration.json",
                       {"pockets": {"seconds_per_unit": 2e-6, "n_observations": 3}})
-    # an entry without a tool predates DoGSite3: DoGSiteScorer 2
+    # an entry without a tool is read as DoGSiteScorer 2
     assert cal.tool_of("pockets") == "dogsite2"
     assert cal.cost("pockets") == 2e-6 and cal.cost("pockets", "dogsite2") == 2e-6
     assert cal.cost("pockets", "dogsite3") is None

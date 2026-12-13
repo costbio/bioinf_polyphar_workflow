@@ -84,7 +84,7 @@ def _cpu_model() -> str:
 
 
 # Stages whose calibration depends on an external tool, and the tool an entry without a
-# `tool` field was measured with (pockets: DoGSiteScorer 2, the only tool before DoGSite3).
+# `tool` field was measured with (pockets: DoGSiteScorer 2).
 # dock: an entry written before the engine was selectable was measured with smina, the
 # only engine then.
 LEGACY_TOOLS = {"pockets": "dogsite2", "dock": "smina", "dock-worker": "smina"}

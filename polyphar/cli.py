@@ -32,7 +32,7 @@ STAGES = {
     "structures": ("polyphar.stages.structures", "download PDB/AlphaFold structures"),
     "fix": ("polyphar.stages.fix", "repair structures with pdbfixer"),
     "pockets": ("polyphar.stages.pockets",
-                "detect pockets (DoGSite3 or DoGSiteScorer 2, host only)"),
+                "detect pockets (DoGSiteScorer 2, host only)"),
     "annotate": ("polyphar.stages.annotate",
                  "per-pocket geometry from existing outputs (no DoGSiteScorer)"),
     "select": ("polyphar.stages.select", "select polypharmacology targets"),

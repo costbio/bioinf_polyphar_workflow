@@ -28,42 +28,6 @@ def _sh(image, script, **kw):
         capture_output=True, text=True, **kw)
 
 
-# The legacy upstream pipeline (Step0-cabbage.sh -type3 then Step3-PM_serial),
-# run on a scratch copy so the image stays untouched.
-UPSTREAM_PIPELINE = r"""
-set -e
-w=$(mktemp -d); cd "$w"
-for f in $(ls /opt/pocketmatch/Sample_pockets); do
-  /opt/pocketmatch/Step0-cabbage-core /opt/pocketmatch/Sample_pockets/$f >> outfile.cabbage
-done
-/opt/pocketmatch/Step0-END-FILE >> outfile.cabbage
-/opt/pocketmatch/Step3-PM_serial outfile.cabbage > pm.log 2>&1
-cat PocketMatch_score.txt
-"""
-
-
-def _scores(text):
-    """pair key (name1, name2) -> (Pmin, Pmax) as the literal strings."""
-    out = {}
-    for line in text.splitlines():
-        f = line.split()
-        if len(f) >= 4:
-            out[(f[0], f[1])] = (f[2], f[3])
-    return out
-
-
-@pytest.mark.docker
-def test_pocketmatch_reproduces_upstream_sample(image):
-    run = _sh(image, UPSTREAM_PIPELINE)
-    assert run.returncode == 0, run.stdout[-500:] + run.stderr
-    ref_text = _sh(image, "cat /opt/pocketmatch/sample_outputs/PocketMatch_score.txt").stdout
-    got, ref = _scores(run.stdout), _scores(ref_text)
-    assert len(ref) == 120
-    assert got.keys() == ref.keys()
-    assert all(got[k] == ref[k] for k in ref), "Pmin/Pmax differ from upstream sample_outputs"
-
-
-@pytest.mark.docker
 def test_wrapper_writes_into_local_folder(image, tmp_path):
     (tmp_path / "inputs").mkdir()
     (tmp_path / "inputs" / "ids.txt").write_text("P25815\nQ05586\n")
@@ -100,8 +64,3 @@ def test_wrapper_rejects_missing_run_dir(tmp_path):
     assert r.stderr.strip() == f"polyphar-docker: run dir {missing} does not exist"
     assert not missing.exists()
 
-
-@pytest.mark.docker
-def test_image_records_pocketmatch_commit(image):
-    r = _sh(image, 'echo "$PM_COMMIT"')
-    assert r.stdout.strip() == "4648bff3c4d233104c6d1f4ced351b5f7944972a"

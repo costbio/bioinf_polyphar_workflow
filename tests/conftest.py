@@ -72,7 +72,6 @@ def _docker_ok() -> bool:
 _REQUIREMENTS = {
     "regression": (lambda: bool(os.environ.get("ADEP_DATA")), "env ADEP_DATA not set"),
     "dogsite": (lambda: bool(os.environ.get("DOGSITE_BIN")), "env DOGSITE_BIN not set"),
-    "pocketmatch": (lambda: bool(os.environ.get("PM_BIN_DIR")), "env PM_BIN_DIR not set"),
     "docking": (lambda: shutil.which("smina") is not None, "smina not on PATH"),
     "docker": (_docker_ok, "docker CLI not available"),
     "colab": (_colab_ok, "colab-cli is not authorized on this host (no token.json)"),

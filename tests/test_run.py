@@ -470,8 +470,7 @@ def test_preflight_checks_library_and_smina(fake, tmp_path, monkeypatch):
     layout = RunLayout(fake.run)
     # explicitly the smina path: the default engine is unidock, whose preflight
     # checks a GPU toolchain instead
-    args = argparse.Namespace(library="inputs/missing.sdf", engine="smina",
-                              pm_bin_dir=str(tmp_path / "nopm"))
+    args = argparse.Namespace(library="inputs/missing.sdf", engine="smina")
     monkeypatch.setattr(dock, "smina_version", lambda: "unavailable")
     problems = check(layout, args, ["select", "dock"])
     text = "\n".join(problems)

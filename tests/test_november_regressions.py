@@ -3,7 +3,7 @@
 Each was trivial once seen, and each cost real work: receptors paired with another
 structure's pocket (9 of 37 net1 targets docked into empty space), six boron drugs the
 engine silently never poses (no target could ever complete), and a pocket of UNK residues
-that made PocketMatch spin for 2.5 hours.
+that stalled the November 2026 runs.
 
 They are pinned here against the MECHANISM rather than the instance, so a different
 structure, a different element or a different unmodelled residue is caught too. The

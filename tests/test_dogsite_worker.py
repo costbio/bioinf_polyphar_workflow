@@ -231,7 +231,7 @@ def test_fake_dogsite_carves_its_pocket_out_of_the_model(tmp_path):
 
 
 def test_fake_dogsite_varies_pocket_by_model(tmp_path):
-    """Different models give different pockets and different drugScores, so PocketMatch
+    """Different models give different pockets and different drugScores, so downstream
     pairs of a local end-to-end run are not all identical (Pmax == 1)."""
     models = {"2mjw_B.pdb": FIX / "2mjw_B.pdb", "4y32_C.pdb": FIX / "4y32_C.pdb"}
     contents = {}

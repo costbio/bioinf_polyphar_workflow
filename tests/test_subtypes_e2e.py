@@ -3,7 +3,7 @@
 Every stage had tests before this; the chain between them had one, on two proteins. The
 three defects that reached live data in November 2026 all lived in the joins -- a receptor
 paired with another structure's pocket, a ligand the engine silently never posed, a pocket
-PocketMatch could not type -- and each was trivial once seen. A per-stage test cannot see
+the pocket stage could not type -- and each was trivial once seen. A per-stage test cannot see
 any of them.
 
 Runs `ids -> uniprot -> structures -> fix -> pockets -> annotate -> select -> similarity
@@ -13,7 +13,7 @@ per subtype, taken from that subtype's real input list.
 
     DOGSITE_BIN=$PWD/tests/fixtures/fake_dogsite2 pytest -m subtype_e2e
 
-Note the `2`: the fake answers `--help` as DoGSite3 or as DoGSiteScorer 2 depending on the
+Note the `2`: the fake answers `--help` as DoGSiteScorer 2 depending on the
 name it is invoked under, and the default --pocket-tool is dogsite2. Pointing DOGSITE_BIN
 at the plain `fake_dogsite` name fails the worker's tool check before any stage runs.
 
@@ -49,7 +49,7 @@ LIBRARY = REPO / "polyphar" / "data" / "bench" / "edrug3d_bench3.sdf"
 
 # Every stage dir that must carry a manifest when the run is done.
 DIRS = ("00_ids", "01_uniprot", "02_structures", "03_pdbfixer", "04_pockets",
-        "04_pockets/annotation", "06_targets", "05_similarity", "07_docking/library",
+        "04_pockets/annotation", "06_targets", "07_docking/library",
         "07_docking")
 
 # Two reviewed accessions from each subtype's own 00_ids/ids.txt on POSEIDON.

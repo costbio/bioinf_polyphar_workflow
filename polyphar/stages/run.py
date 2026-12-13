@@ -22,7 +22,7 @@ milestone progress, done / FAILED.
   about once at the start (Methods need it).
 * Options of stages outside --from..--to are warned about (stderr) and ignored.
 * A stage with remaining units and no calibration on this machine is benchmarked first (`benchmark --stages
-  <stage>`), except pockets: DoGSite3 / DoGSiteScorer is host-only (bin/polyphar-docker
+  <stage>`), except pockets: DoGSiteScorer is host-only (bin/polyphar-docker
   calibrates it, per pocket tool, before `run`); uncalibrated, its ETA comes with the 5 %
   milestone.
 * A finished pockets stage with nothing left to run is rerun when its pocket selection

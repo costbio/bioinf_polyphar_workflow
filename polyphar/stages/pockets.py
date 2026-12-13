@@ -142,9 +142,8 @@ def out_names(info, tool: str) -> list[str]:
     """The `-o` base name of every Protein_info row, in order (see the module docstring).
 
     The same for both tools: `<pdb>_<chain>`, or `<UniProt>_<pdb>_<chain>` when that chain
-    is a model of several accessions (a chimeric chain), because PocketMatch keeps only base
-    names and they must stay unique. `tool` is kept in the signature because the pocket file
-    names built from this base differ (see pocket_filename).
+    is a model of several accessions (a chimeric chain), so that the base names stay unique
+    across accessions.
     """
     rows = info.to_dict("records")
     stems = [Path(str(r["File"])).stem for r in rows]
@@ -499,9 +498,8 @@ REASON_OUTSIDE = "pocket outside target segment"
 # --- unmodelled pockets ------------------------------------------------------------------
 # A pocket whose lining residues are traced main chain with no side chains (UNK, or a
 # poly-ALA stub) is not a binding site: the chemistry that would line it was never
-# modelled. Docking there scores a backbone groove, and PocketMatch SPINS FOREVER on one
-# (a single UNK residue is enough). Dropped here, where DrugScore.csv is written, so it
-# reaches neither `select`, nor `similarity`, nor `dock`.
+# modelled: docking there scores a backbone groove. Dropped here, where DrugScore.csv is
+# written, so it reaches neither `select` nor `dock`.
 #
 # Measured over the 6,124 eligible pockets of AD Cluster1 and HCC net1/net2/net3
 # (2026-11-05): the split is total. 6,118 have NO unmodelled residue at all, and 6 are

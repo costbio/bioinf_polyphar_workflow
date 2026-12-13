@@ -5,10 +5,8 @@ A deposited chain can carry stretches of main chain with no side chains and no i
 the sequence. They are real coordinates, so nothing upstream rejects them, but they carry
 no chemistry:
 
-- PocketMatch types every atom by its residue, and `Step3-PM_serial` SPINS FOREVER on a
-  pocket holding one (measured 2026-11-05: a single UNK residue is enough).
-- Docking against them is meaningless: the side chains that would line the site are not
-  there, so any affinity is an artefact of a backbone groove.
+Docking against them is meaningless: the side chains that would line the site are not
+there, so any affinity is an artefact of a backbone groove.
 
 So a pocket lined by unmodelled residues is dropped where it is produced, and a chain that
 is unmodelled throughout is rejected at extraction.

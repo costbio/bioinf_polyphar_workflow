@@ -397,8 +397,8 @@ def _write_chain(cif, chain, out_pdb) -> None:
 
 
 # A chain that is nothing but traced main chain carries no chemistry at all: no side
-# chains to line a pocket, nothing PocketMatch can type, nothing to dock against. It is
-# rejected here so it never reaches pdbfixer or DoGSiteScorer.
+# chains to line a pocket, nothing to dock against. It is rejected here so it never
+# reaches pdbfixer or DoGSiteScorer.
 #
 # The bar is deliberately at "the whole chain", because partial tracing is ordinary and
 # useful. Measured over the 7,505 extracted chains of AD Cluster1 and HCC net1/net2/net3

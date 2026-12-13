@@ -2,12 +2,10 @@
 
 Needs internet (UniProt, RCSB, AlphaFold DB), the polyphar image (see tests/test_docker.py for
 the build command; tag from $POLYPHAR_VERSION, default dev) and $DOGSITE_BIN (the host
-DoGSiteScorer, or tests/fixtures/fake_dogsite for a local run: Ruling 5). PocketMatch and
-smina run inside the image. The 3-ligand bench library (typical small molecules) keeps the
+DoGSiteScorer, or tests/fixtures/fake_dogsite for a local run: Ruling 5). smina runs
+inside the image. The 3-ligand bench library (typical small molecules) keeps the
 docking stage short. POLYPHAR_HOME is a fresh temp dir, so every stage is uncalibrated and
 `run` benchmarks it first (pockets: the wrapper's worker --benchmark).
-
-$POLYPHAR_E2E_PMAX overrides select's --pmax (fake pockets may leave no pair >= 0.7).
 """
 import os
 import shutil
@@ -28,7 +26,7 @@ ORDER = ("ids", "uniprot", "structures", "fix", "pockets", "annotate", "select",
 # mtime a few ms before it.
 MTIME_SLACK = timedelta(milliseconds=20)
 DIRS = ("00_ids", "01_uniprot", "02_structures", "03_pdbfixer", "04_pockets",
-        "04_pockets/annotation", "06_targets", "05_similarity", "07_docking/library",
+        "04_pockets/annotation", "06_targets", "07_docking/library",
         "07_docking")
 # Subdirectories a stage dir contains that belong to ANOTHER stage (or to a queue), so the
 # "no output before the ETA" check does not see the earlier stage's files.
@@ -66,8 +64,6 @@ def test_e2e_two_proteins(tmp_path):
     env.update(POLYPHAR_RUN_DIR=str(run_dir), POLYPHAR_VERSION=version,
                POLYPHAR_HOME=str(tmp_path / "home"))
     argv = [str(WRAPPER), "run", "--txt", "inputs/ids.txt", "--library", "inputs/bench3.sdf"]
-    if os.environ.get("POLYPHAR_E2E_PMAX"):
-        argv += ["--pmax", os.environ["POLYPHAR_E2E_PMAX"]]
     r = subprocess.run(argv, cwd=run_dir, env=env, capture_output=True, text=True,
                        timeout=4 * 3600)
     (tmp_path / "run.out").write_text(r.stdout + "\n--- stderr ---\n" + r.stderr)

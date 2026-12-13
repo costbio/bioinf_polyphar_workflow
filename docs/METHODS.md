@@ -45,15 +45,14 @@ reported number. `README.md` is how to run it.
 ## Pocket detection
 
 DoGSiteScorer 2.0.0, flags `-s -i -y -d -w 4`, keeping **pockets and subpockets with
-drugScore >= 0.5**. DoGSite3 with a calibrated volume cutoff is the sensitivity analysis
-(`--pocket-tool dogsite3`), in its own run folder.
+drugScore >= 0.5**.
 
 Suggested Methods text:
 
 > Binding pockets and subpockets were detected with DoGSiteScorer (version 2.0.0)
 > [citation] on each pdbfixer-repaired PDB chain and each AlphaFold model, with subpocket
 > detection enabled. Pockets (and subpockets) with a drug score of at least 0.5 were
-> retained for pocket similarity.
+> retained.
 
 ## Target selection
 
@@ -62,17 +61,9 @@ The panel is defined by **explicit pocket filters** — DoGSiteScorer's `drugSco
 policy — with **up to 2 pockets per protein**, because picking one was measured to be the
 known ligand site only 59 % of the time.
 
-`similarity` runs **after** `select`, on the panel's eligible pockets, and its output is
-descriptive: pocket similarity is applied post hoc to docking results, it does not choose
-targets.
-
-**Pocket-pair filtering.** Pairs sharing an accession, and pairs sharing a **chain stem**,
-are dropped: a chimeric chain that SIFTS maps to two accessions is extracted into both
-accession folders and would otherwise self-compare at `Pmin == Pmax == 1`. Containment
-pairs are kept — PocketMatch normalises Pmin by the smaller pocket and Pmax by the larger,
-so `Pmin >= Pmax` always, and `Pmin == 1` alone means containment, not identity. Discarding
-them would lose real hits above the `Pmax >= 0.7` threshold (CDC25C sits inside PLK1, 210
-of 276 elements, Pmax 0.76). **Judge pairs on Pmax.**
+Pocket similarity does **not** enter target selection. An earlier version of the pipeline
+selected targets from a PocketMatch similarity graph; that was replaced by these explicit
+filters, and the similarity stage has been removed.
 
 ## Ligand preparation (`polyphar ligands`)
 
@@ -145,6 +136,19 @@ prepared library and records `library_prepared` in its manifest, so re-preparing
   scored badly. Observed in the v2 screen (2026-11-22): one or two ligands of 1,954 in an
   affected draw. A draw that loses more than 1 % of the library is treated as a broken
   record instead, and its target stays incomplete.
+
+- **A recorded seed is provenance, not a reproducibility claim.** Measured on an L4,
+  2026-11-03: across identical same-seed Uni-Dock repeats, 138-142 of 145 ligands change
+  score (max 1.202 kcal/mol; upstream issue #133). A unit's identity is therefore
+  `(target, replicate)` and its `.done` marker certifies that the draw *was made and
+  recorded*, never that redrawing it would agree. Resume skips such a unit; it never
+  redraws it.
+
+- **Uni-Dock 1.2.0 is the floor.** Earlier builds silently corrupted roughly 20 % of
+  results for boxes >= 30 Å, so the stage refuses them, and refuses a release candidate.
+  It also refuses a library whose records already carry a `<minimizedAffinity>` field,
+  because `unidock_tools` passes input SD fields through and that stale score would come
+  back beside the real `<docking_score>`.
 
 - **The best draw, not their mean.**
   Vina-family docking is a stochastic search over a *deterministic* scoring function: given
@@ -497,5 +501,4 @@ for the tests — and none of them reads `08_stats/`.
 The three superseded scripts that did read it have been deleted from this repository, so
 there is now exactly one implementation of each. What remains under `scripts/` here is
 only what must run beside the pipeline rather than beside the analysis: the Europe PMC and
-evaluator scripts for the literature triage, the pinned skimgpt copy they import, and the
-DoGSite3 volume calibration.
+evaluator scripts for the literature triage, and the pinned skimgpt copy they import.

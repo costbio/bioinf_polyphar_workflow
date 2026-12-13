@@ -3,7 +3,7 @@
 benchmark times one small fixture workload per stage on ONE process and stores
 seconds-per-unit in <POLYPHAR_HOME>/calibration.json, in the same unit basis the stages'
 units() use (fix: input bytes; dock: ligands; uniprot / structures:
-requests). `pockets` is never run here: DoGSite3 / DoGSiteScorer is host-only, so
+requests). `pockets` is never run here: DoGSiteScorer is host-only, so
 bin/polyphar-dogsite-worker --benchmark calibrates it.
 
 estimate prints the stages after the last completed one: the next stage exactly (from its

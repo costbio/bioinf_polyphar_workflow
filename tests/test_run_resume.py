@@ -4,7 +4,7 @@ Real structures / fix / pockets stages (offline: canned SIFTS / RCSB / AFDB resp
 fix outputs and DoGSiteScorer outputs already on disk, so every stage has 0 units on the
 second run). After uniprot.csv shrinks, the removed accession must disappear from
 Protein_info.csv and DrugScore.csv. (select is fingerprinted on DrugScore /
-Pocketsim, see their own resume tests.)
+see their own resume tests.)
 """
 import pandas as pd
 

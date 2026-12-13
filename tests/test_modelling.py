@@ -56,7 +56,7 @@ def test_a_fully_modelled_file_is_zero(tmp_path):
 
 
 def test_an_all_unk_pocket_is_entirely_unmodelled(tmp_path):
-    """The shape that hung PocketMatch: P42356/6bq1_A_res_P_10.pdb, 26 UNK residues of
+    """The shape that stalled the November runs: P42356/6bq1_A_res_P_10.pdb, 26 UNK residues of
     N/CA/C/O/CB."""
     p = _pdb(tmp_path / "pocket.pdb", [UNK] * 26)
     frac, bad, total = modelling.unmodelled_fraction(p)
