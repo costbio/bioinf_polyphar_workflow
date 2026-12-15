@@ -757,9 +757,9 @@ def _library_path(layout, args, copy: bool = True, progress=None) -> Path:
         return raw
 
     # No `ligands` manifest at all. That reads as "the stage never ran", but it reads
-    # exactly the same when the stage DID run and its directory was removed -- which
-    # happened on 2026-11-04, and the fallback was silent because the evidence it checks
-    # for went with the directory. Docking raw records is never what a pipeline run wants:
+    # exactly the same when the stage DID run and its directory was removed. The
+    # fallback is silent in that case, because the evidence it checks for went with the
+    # directory. Docking raw records is never what a pipeline run wants:
     # no valence repair, no MMFF94 minimisation, and the records `ligands` excluded (123
     # of 2083 on net1) back in the library. Refuse when this is plainly a pipeline run --
     # a panel exists and the library is the default one.
@@ -2395,9 +2395,9 @@ def import_bundle(layout, plan: _Plan, bundle):
     want = {(u.label, u.replicate): u for u in plan.units}
     taken, rejected, dropped = [], [], []
     # re-merging a bundle must not re-log its drops. Keyed on (unit key, source file),
-    # the pair the row carries: the old test was two substring scans over the WHOLE log
-    # per dropped unit, which is both O(log size) each and loose -- two units of one
-    # bundle could satisfy it between them without either having been logged.
+    # the pair the row carries. Substring scans over the whole log are both O(log size)
+    # per dropped unit and loose: two units of one bundle could satisfy a scan between
+    # them without either having been logged.
     logged = _logged_drops(layout.docking)
     for b in read_bundle_units(bundle):
         u = b.unit
@@ -2413,9 +2413,9 @@ def import_bundle(layout, plan: _Plan, bundle):
         if unit_state(bl, u) != STATE_DONE:
             continue   # not drawn yet in the bundle; a later worker pass will
         # L3: the marker and the `$$$$` terminator say nothing about the CONTENT, so a
-        # result edited to different scores and re-terminated used to be copied in
-        # unchecked. The worker recorded the result's sha256 in its provenance; a record
-        # that no longer matches it is not the draw that was made.
+        # result edited to different scores and re-terminated would otherwise be copied
+        # in unchecked. The worker recorded the result's sha256 in its provenance; a
+        # record that does not match it is not the draw that was made.
         tampered = verify_result_digest(bl, u)
         if tampered:
             _reject(rejected, layout, u, bl, tampered, bundle, logged)
@@ -2522,8 +2522,8 @@ def _carry_discards(bundle, layout) -> None:
     """Append the bundle's discarded draws to the run folder's log: a draw thrown away on
     the GPU host is still a draw thrown away.
 
-    The bundle's own log is LEFT IN PLACE (it used to be deleted, so a bundle merged into a
-    second run folder arrived with no discard history at all), and repeat merges are
+    The bundle's own log is LEFT IN PLACE -- deleting it leaves a bundle merged into a
+    second run folder with no discard history at all -- and repeat merges are
     idempotent on CONTENT: a row already present here is not appended again."""
     src = BundleLayout(bundle).docking / DISCARD_LOG
     if not src.is_file():

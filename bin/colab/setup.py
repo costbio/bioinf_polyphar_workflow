@@ -3,7 +3,7 @@
 Run with `colab exec -f bin/colab/setup.py --timeout 3600`.
 
 Uni-Dock comes from conda-forge via micromamba because Colab has no Docker daemon; this
-is the install path validated on an L4 on 2026-11-03. polyphar declares no dependencies,
+is the install path validated on an L4. polyphar declares no dependencies,
 so the worker's own imports (pandas, rdkit) are installed explicitly here.
 
 POLYPHAR_COMMIT pins the worker to the commit that exported the bundle. Do not relax it
@@ -53,7 +53,7 @@ sh("unidock --version 2>&1 | head -5", timeout=120, check=False)
 
 # unidock_tools hardcodes cmd = ["unidock"], with no shutil.which, so the binary has to be
 # on PATH of whatever process calls it -- launch.py re-exports this prefix for that reason.
-# NOTE (verified on the worker, 2026-12-03): this install is NOT what runs. The `unidock`
+# NOTE (verified on the worker): this install is NOT what runs. The `unidock`
 # conda package ships its own `unidock_tools` (dist `unidock_tools-0.0.1`) into
 # /content/ud/lib/python3.14, and `unidocktools` on $PATH is that one. This pip install
 # lands in the system python's site-packages (a different interpreter) and is never

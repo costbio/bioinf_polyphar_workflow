@@ -122,8 +122,8 @@ ABSURD_SCORE = 100.0
 #   OSError: File error: Invalid input file .../docking_results/<stem>_out.sdf
 #
 # The seed is part of the unit key, so re-running the unit re-runs an identical computation
-# and fails identically: in the v2 study 1WRK_A_P_1/r0 failed on ligand 1652 in nine
-# separate sessions, and 33 units across four subtypes could never have completed by retry.
+# and fails identically: 1WRK_A_P_1/r0 fails on ligand 1652 in every session, so units
+# in this state can never complete by retry.
 # The ligand named in the message is therefore dropped and the draw re-run without it --
 # the same answer `collect` gives a non-physical score, reached the only other way the
 # defect presents.

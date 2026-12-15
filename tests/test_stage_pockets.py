@@ -115,8 +115,8 @@ def test_pocket_filename_preserves_case(tmp_path):
     assert (merged["Gene Name"] == merged["Gene Name_legacy"]).all()
     for col in ("volume", "simpleScore", "drugScore", "siteAtms"):
         assert (merged[col] - merged[f"{col}_legacy"]).abs().max() < 1e-9, col
-    # the base name changed on 2026-11-02 (no accession prefix, no `.pdb` infix, see
-    # out_names); every legacy name still maps onto exactly one new name
+    # the base name carries no accession prefix and no `.pdb` infix (see out_names);
+    # every legacy name still maps onto exactly one new name
     def modernise(acc, name):
         base = name[len(acc) + 1:] if name.lower().startswith(f"{acc.lower()}_") else name
         return base.replace(".pdb_res_", "_res_").lower()

@@ -1,9 +1,8 @@
 """`bin/polyphar-colab` — the host side of the Colab round trip.
 
-This file exists because that script had no tests at all. It orchestrates ~20 GPU-hours
-of work per session and every failure mode it has was found in production, one costly
-surprise at a time: a poll client that hung for 8 h, a wrapper that refused to re-attach
-to a live worker, and a pull that only happened at the very end so a reclaimed VM cost
+It orchestrates ~20 GPU-hours of work per session, and its failure modes are
+expensive: a poll client that hangs, a wrapper that refuses to re-attach to a live
+worker, and a pull that happens only at the very end, so a reclaimed VM costs
 everything drawn since the session started.
 
 The `colab` CLI is replaced by `tests/fixtures/fake_colab`, backed by a directory that
@@ -319,7 +318,7 @@ def test_the_setup_cell_is_bounded_by_its_own_budget_not_by_the_production_one(w
     """`colab exec`'s --timeout bounds the remote cell, never the client, so the client
     side is the only real bound -- and it was hardcoded at 4200 s.
 
-    On 2026-11-06 a subtype run sat inside that budget for 32 minutes with the VM silent.
+    A subtype run can sit inside that budget for half an hour with the VM silent.
     Seventy minutes is the right patience for a production session (a VM you have already
     waited ten minutes for is worth more than a fast failure); it is the wrong patience
     for anything else, and there was no way to say so.
@@ -377,7 +376,7 @@ def test_the_remote_cell_gives_up_before_the_client_does(world):
 # --- a lost websocket is not a refusal --------------------------------------------------
 
 def test_a_lost_connection_during_setup_is_asked_again(world):
-    """What cost Cluster4 on 2026-11-06.
+    """A lost connection during setup strands a whole subtype.
 
     `colab exec` exits 0 when the cell RAN and the script raised -- a refusal, and
     definitive. A non-zero exit means the CLI itself gave up: on POSEIDON the websocket
@@ -497,9 +496,9 @@ def test_an_explicit_session_argument_still_wins_over_the_variable(world):
 def test_a_recovery_merge_carries_on_instead_of_telling_you_to_rerun(world):
     """A stranded bundle leaves the run exactly where a fresh invocation would start.
 
-    On 2026-11-06 the first command of a session found a bundle left by a run killed
-    hours earlier, merged its 5 units and exited -- correct, but it read as "did nothing"
-    and the docking the user asked for had not begun. There is no decision in that step,
+    The first command of a session can find a bundle left by a run killed hours
+    earlier, merge its units and exit -- correct, but it reads as "did nothing" while
+    the docking that was asked for has not begun. There is no decision in that step,
     so the wrapper takes it: merge the stranded bundle, then export the next one.
     """
     # strand a bundle: pull some units, then lose the VM

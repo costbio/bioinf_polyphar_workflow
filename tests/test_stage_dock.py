@@ -1684,8 +1684,8 @@ def _write_filtered(layout, label, replicate, ids, reason=FILTER_REASON):
 def test_a_draw_missing_only_ligands_the_engine_dropped_is_complete(run_folder, monkeypatch):
     """Uni-Dock returns a non-physical score for a ligand (issue #205) and the wrapper drops
     it, so the draw is whole except for that ligand. Holding the target incomplete for it
-    is permanent: a recorded draw is never re-run, so no later pass can fill the hole --
-    87 targets of the v2 study sat in that state. The ligand is excluded instead."""
+    is permanent: a recorded draw is never re-run, so no later pass can fill the hole.
+    The ligand is excluded instead."""
     layout, _ = run_folder
     monkeypatch.setenv("FAKE_SMINA_SKIP_IDS", "3")
     assert dock.run(layout, _args(), Prog())["incomplete_targets"] == 2
@@ -2011,7 +2011,7 @@ def test_merge_brings_the_engines_drop_record_home_from_the_bundle(run_folder, t
 
 # --- a ligand whose OUTPUT FILE the engine never wrote (Uni-Dock issue #205, second half)
 #
-# The half that cost the v2 study 33 units across net1/net2/net3 and Cluster4. When a
+# The half that strands whole units, unrecoverable by retry. When a
 # ligand's score blows up, Uni-Dock either writes a readable non-physical number -- which
 # `collect` drops, above -- or fails to write that ligand's output file at all, and
 # `unidock_tools`' own result collection then dies with

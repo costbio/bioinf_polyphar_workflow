@@ -3,9 +3,8 @@ DETACHED on the VM.
 
 Run with `colab exec -f bin/colab/launch.py --timeout 600` after uploading bundle.tgz.
 
-Detaching is the point. The kernel websocket is fragile -- the validation session on
-2026-11-03 lost its connection while the work was still running -- so the job must not be
-a child of the kernel. Progress is read afterwards with short `poll.py` execs, which
+Detaching is the point. The kernel websocket is fragile and can drop while the work is
+still running, so the job must not be a child of the kernel. Progress is read afterwards with short `poll.py` execs, which
 double as the liveness ping that stops Colab reclaiming the VM.
 """
 import hashlib
@@ -63,9 +62,9 @@ if not os.path.exists(BUNDLE_TGZ):
     raise SystemExit(f"{BUNDLE_TGZ} not found - upload it first")
 
 # Refuse to start a second worker on this bundle. The VM is reused when the session is
-# reused, and on 2026-11-04 an earlier worker was still running when a NEW bundle was
-# uploaded over it: two workers then docked into one results/ tree, the older one working
-# a units.tsv that no longer existed, writing draws whose keys match nothing. Never two.
+# reused, so an earlier worker can still be running when a NEW bundle is uploaded over it.
+# Two workers then dock into one results/ tree, the older one working a units.tsv that is
+# gone, writing draws whose keys match nothing. Never two.
 def _alive(pid):
     try:
         os.kill(int(pid), 0)
@@ -83,8 +82,8 @@ if running:
         f"unit keys. Either let it finish, or stop this session and start a fresh one:\n"
         f"    colab stop -s <session>")
 
-# Keep finished units across a RELAUNCH OF THE SAME BUNDLE -- that is the resume path, and
-# wiping it cost a finished 1,960-ligand unit on 2026-11-04. But a DIFFERENT bundle's
+# Keep finished units across a RELAUNCH OF THE SAME BUNDLE -- that is the resume path,
+# and wiping it throws away finished units. But a DIFFERENT bundle's
 # results are not ours: their unit keys belong to a plan this bundle does not contain, and
 # dock-merge would reject them one opaque rejection at a time.
 def _bundle_id():

@@ -19,7 +19,7 @@ Outputs, `-o <out>` (the same base name for both tools):
           04_pockets/<UniProt>/AF-<acc>-F1     (AlphaFold model)
   -> <out>_desc.txt, <out>_res_P_<n>[_<m>].pdb
   2023 wrote the base name as <UniProt>_<pdb>_<chain>.pdb; the prefix and the .pdb infix
-  were dropped (2026-11-02), so pocket file names differ from 2023.
+  are no longer written, so pocket file names differ from 2023.
   04_pockets/DrugScore.csv   UniProt ID, Gene Name, Protein, Pocket, the tool's descriptor
                              columns, Pocket Filename (the file on disk), Tool, Selected;
                              minus pockets outside the target's SIFTS segment on a fusion

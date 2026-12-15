@@ -133,8 +133,7 @@ prepared library and records `library_prepared` in its manifest, so re-preparing
   would be a different estimator reported in the same column as its neighbours. Each
   exclusion is listed with its reason in `07_docking/<label>/excluded_ligands.tsv` and
   counted in the stage manifest, so an excluded drug stays distinguishable from one that
-  scored badly. Observed in the v2 screen (2026-11-22): one or two ligands of 1,954 in an
-  affected draw. A draw that loses more than 1 % of the library is treated as a broken
+  scored badly. Observed rate: one or two ligands of 1,954 in an affected draw. A draw that loses more than 1 % of the library is treated as a broken
   record instead, and its target stays incomplete.
 
 - **A recorded seed is provenance, not a reproducibility claim.** Measured on an L4,
@@ -170,12 +169,12 @@ Every readout
 below is produced in the analysis repo (`bioinf_polyphar_analysis`), which reads a finished
 run folder as an input.
 
-Three things follow, and all three belong in the manuscript's Methods:
+Three things follow, and all three belong in a Methods section:
 
-- **No significance test is reported for the docking.** Scores rank candidates. The claim
-  the deleted stage used to test — *approved disease drugs bind more of the disease panel
-  than size-matched comparable molecules do* — is **not made anywhere in this work**. There
-  is no permutation test, no size-matched control set, no within-stratum design.
+- **No significance test is reported for the docking.** Scores rank candidates. The
+  claim *approved disease drugs bind more of the disease panel than size-matched
+  comparable molecules do* is **not made anywhere in this work**. There is no permutation
+  test, no size-matched control set, no within-stratum design.
 - **No pose-accuracy result is reported.** Nothing computes an RMSD anywhere in either
   repository, and no co-crystal ligand is redocked.
 - **The structural layer is a ranking device, not an affinity estimate.** The receptors are
@@ -267,11 +266,9 @@ re-dock.
 ~/.venvs/gda/bin/python -m analysis polypharm --runs <run root>
 ```
 
-The figures in this section were first produced by three scripts in *this* repository,
-which have been deleted: they read `08_stats/`, which the removed statistics stage used to
-write, so they could not run on a fresh run folder at all. The analysis repo's modules
-compute the same quantities from a run folder directly and are the only maintained
-implementations. See *Statistics live in the analysis repository*, below.
+The analysis repository computes these quantities from a run folder directly and holds
+the only maintained implementations. See *Statistics live in the analysis repository*,
+below.
 
 | deleted | replaced by |
 |---|---|

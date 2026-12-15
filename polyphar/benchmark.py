@@ -56,7 +56,7 @@ DOCK_MIX_SOURCE = ("100-ligand sample of e-Drug3D_2083 on the dev workstation, 2
 # Source: the 2023 HCC net2 run in $ADEP_DATA/disease_subtypes/Liver_cancer/net2 and
 # bioinf_polyphar_analysis/target_selection_results/liver_cancer_net2_final_targets.csv,
 # computed once on 2026-11-01. Counts are on the legacy extraction (first chain per PDB
-# entry, no SIFTS), so they are only priors for the v2 pipeline.
+# entry, no SIFTS), so they are only priors for this pipeline.
 #   156 accessions; 1145 extracted PDB chains (mean 336,561 bytes), 156 AlphaFold models
 #   (mean 333,980 bytes), 1145 pdbfixer outputs (mean 333,660 bytes); DrugScore.csv has 9,479
 #   pockets of which 1,191 have drugScore >= 0.5, from only 495 models (2023 got pockets for

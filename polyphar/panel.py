@@ -42,8 +42,8 @@ net1, which is one subtype with a known-bad history.
                      under it was that bias, not an improvement. Its enrichment claim
                      was also confounded: surface-to-volume falls with volume by
                      geometry, so "ligand-bound pockets have lower surf/vol" may simply
-                     restate "ligand-bound pockets are bigger". Third filter in a row to
-                     fail the same class-bias check; removed (user, 2026-11-03).
+                     restate "ligand-bound pockets are bigger". Third filter in a row
+                     to fail the same class-bias check; removed.
   TM policy          see tm_reject(). The artifact is multi-pass proteins, whose single
                      extracted chains yield lipid-facing grooves and pore lumens.
   Uni-Dock grid      a guard, not a selector: the engine exits on a violation, and

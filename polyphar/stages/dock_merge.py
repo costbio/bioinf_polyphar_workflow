@@ -203,8 +203,7 @@ def run(layout, args, progress) -> dict:
                         # the engine the keys were planned under vs the one that drew them
                         "engine_worker": worker_engine or "unknown",
                         "worker_versions": worker.get("versions") or {},
-                        # the rest of what the bundle's worker recorded about its host:
-                        # worker.json used to be written and never read at all
+                        # the rest of what the bundle's worker recorded about its host
                         "worker_host": worker.get("host") or "unknown",
                         "worker_engine_name": worker.get("engine_name") or "unknown",
                         "worker_gpu_models": worker.get("gpu_models") or [],

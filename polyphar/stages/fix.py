@@ -135,9 +135,9 @@ def fix_one(src, structures_dir, out_dir, ph: float = DEFAULT_PH, token: str = "
         fixer = PDBFixer(filename=str(src), platform=reference_platform())
         with seeded_placement():
             fixer.findMissingResidues()
-            # Heterogens go FIRST, before anything is placed. Removing them last -- as this
-            # did until 2026-11-04 -- left waters, ions and ligands in the system while
-            # addMissingAtoms and addMissingHydrogens ran, and that is NOT DETERMINISTIC:
+            # Heterogens go FIRST, before anything is placed. Removing them last leaves
+            # waters, ions and ligands in the system while addMissingAtoms and
+            # addMissingHydrogens run, and that is NOT DETERMINISTIC:
             # two back-to-back fix_one calls on one input in one process gave different
             # coordinates, 901 of 2395 heavy atoms differing on 8j6s_L. Downstream it moved
             # the panel -- 387 of 3479 models (11%) got a different selected-pocket set, and

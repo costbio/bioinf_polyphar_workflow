@@ -389,9 +389,9 @@ def test_fix_one_is_deterministic_on_a_structure_with_heterogens(tmp_path):
     missing atoms. The synthetic `HETS` fixture does NOT reproduce this -- it is too small
     to make the placement diverge -- which is why a real structure is vendored here.
 
-    Until 2026-11-04 removeHeterogens ran LAST, so those heterogens were still in the
-    system while addMissingAtoms and addMissingHydrogens placed atoms, and the result was
-    not deterministic. Measured on net1: two production runs on byte-identical input
+    With removeHeterogens LAST, those heterogens are still in the system while
+    addMissingAtoms and addMissingHydrogens place atoms, and the result is not
+    deterministic. Measured on net1: two runs on byte-identical input
     differed in 901 of 2395 heavy atoms of 8j6s_L, and 387 of 3479 models (11%) came out
     with a different selected-pocket set -- silently moving the panel. Pocket P_N labels
     are positional, so a given label was a different cavity between runs."""
